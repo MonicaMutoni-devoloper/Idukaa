@@ -29,6 +29,24 @@ const cfg = (): Creds | null => {
 
 export const gmailApiConfigured = () => !!cfg();
 
+/**
+ * Result of the last token probe. "unknown" until one has run.
+ *
+ * Environment variables say only that mail is *configured*; a refresh token minted in a Google
+ * project still in Testing dies after seven days while every variable stays in place. Treating
+ * that state as usable was worse than having no mail at all: the verification gate stayed ON, so
+ * every new account was refused for an address it could never confirm, and nobody could see why.
+ */
+let lastProbe: "unknown" | "ok" | "invalid" | "unreachable" | "none" = "unknown";
+
+/** True when the configured channel is not known to be broken. */
+export const gmailApiUsable = () => lastProbe !== "invalid";
+
+export const gmailApiProbeResult = () => lastProbe;
+
+/** Marks the channel broken the moment a real send proves it, instead of waiting for the probe. */
+export const markGmailApiInvalid = () => { lastProbe = "invalid"; cached = null; };
+
 /** RFC 2047: a non-ASCII subject must be encoded or Gmail shows it as mojibake. */
 const encodeHeader = (value: string) =>
   /^[\x20-\x7E]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, "utf8").toString("base64")}?=`;
@@ -99,14 +117,16 @@ async function accessToken(c: Creds): Promise<string> {
  */
 export async function probeGmailApi(): Promise<"ok" | "invalid" | "unreachable" | "none"> {
   const c = cfg();
-  if (!c) return "none";
+  if (!c) { lastProbe = "none"; return "none"; }
   try {
     await accessToken(c);
+    lastProbe = "ok";
     return "ok";
   } catch (e: any) {
     const message = String(e?.message ?? e);
     // Google's answer for a revoked or expired grant: retrying cannot fix it, a human must re-mint.
-    return message.includes("invalid_grant") ? "invalid" : "unreachable";
+    lastProbe = message.includes("invalid_grant") ? "invalid" : "unreachable";
+    return lastProbe;
   }
 }
 

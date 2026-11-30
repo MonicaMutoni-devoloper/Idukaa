@@ -1,6 +1,6 @@
 import { Injectable, Logger } from "@nestjs/common";
 import nodemailer, { type Transporter } from "nodemailer";
-import { gmailApiConfigured, probeGmailApi, sendViaGmailApi } from "./gmail-api";
+import { gmailApiConfigured, gmailApiUsable, markGmailApiInvalid, probeGmailApi, sendViaGmailApi } from "./gmail-api";
 
 /**
  * The one place in the API that talks to the outside world for e-mail.
@@ -34,7 +34,14 @@ export class MailService {
   private from() { return process.env.MAIL_FROM ?? this.user(); }
 
   smtpConfigured() { return !!this.user() && !!this.pass(); }
-  configured() { return gmailApiConfigured() || this.smtpConfigured(); }
+  /**
+   * Whether mail can actually be sent, not merely whether the variables exist.
+   *
+   * A Gmail refresh token that Google has revoked or let expire leaves a fully "configured"
+   * channel that sends nothing. The verification gate and the reset form both key off this, so
+   * reporting the broken channel as configured is what silently locked new users out.
+   */
+  configured() { return (gmailApiConfigured() && gmailApiUsable()) || this.smtpConfigured(); }
 
   /** Named so a log line says which one was used, instead of the operator having to guess. */
   channel(): "gmail-api" | "smtp" | "none" {
@@ -60,6 +67,10 @@ export class MailService {
     if (this.probeCache && Date.now() - this.probeCache.at < 600_000) return this.probeCache.value;
     const value = await probeGmailApi();
     this.probeCache = { at: Date.now(), value };
+    if (value === "invalid") {
+      // Loud and actionable: this is the one mail failure an operator must fix by hand.
+      this.log.error('mail.token_invalid: the Gmail refresh token was revoked or expired. Re-mint it with `node tools/gmail-oauth.mjs` and update MAIL_GMAIL_REFRESH_TOKEN; until then no e-mail is sent.');
+    }
     return value;
   }
 
@@ -109,6 +120,9 @@ export class MailService {
       return { sent: true };
     } catch (e: any) {
       const message = String(e?.response ?? e?.message ?? e);
+      // A send is the earliest honest proof that the grant is dead. Mark it now so the gate and the
+      // reset form stop treating this channel as working, instead of waiting for the next probe.
+      if (channel === "gmail-api" && message.includes("invalid_grant")) markGmailApiInvalid();
       this.log.error(`could not send "${msg.subject}" to ${msg.to} via ${channel}: ${message}`);
       return { sent: false, error: channel === "gmail-api" ? `gmail_api_failed: ${message.slice(0, 200)}` : "mail_send_failed" };
     }

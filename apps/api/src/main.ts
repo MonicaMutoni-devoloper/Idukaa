@@ -10,6 +10,7 @@ import { AppModule } from "./app.module";
 import { requestIdMiddleware } from "./common/auth-log";
 import { allowedOrigins } from "./common/http";
 import { runMigrations } from "./db/migrate";
+import { MailService } from "./mail/mail.service";
 
 async function bootstrap() {
   if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) throw new Error("JWT_SECRET (>=32 chars) is required");
@@ -84,6 +85,15 @@ async function bootstrap() {
       message: "no mail channel (MAIL_GMAIL_* or MAIL_SMTP_USER/PASS): no confirmation or reset e-mail will be sent" }));
   } else {
     console.log(JSON.stringify({ t: new Date().toISOString(), evt: "mail.channel", channel: mailChannel }));
+    // Ask Google once now. An expired or revoked grant leaves every variable in place, so the
+    // environment cannot answer this question; probe() logs mail.token_invalid when it is dead.
+    void app.get(MailService).probe().then((probe) => {
+      const gate = (process.env.EMAIL_VERIFICATION_REQUIRED ?? "true").toLowerCase() !== "false";
+      if (probe === "invalid" && gate) {
+        console.warn(JSON.stringify({ t: new Date().toISOString(), evt: "mail.gate_inactive",
+          message: "the Gmail refresh token is invalid, so no confirmation or reset e-mail can be sent: unconfirmed accounts are not refused and password reset answers 503 until it is replaced" }));
+      }
+    });
   }
   // A free Render instance cannot reach Gmail's SMTP ports; say so at boot instead of at the first
   // reset request, which would otherwise sit for 20 s and fail with ETIMEDOUT in the logs.
