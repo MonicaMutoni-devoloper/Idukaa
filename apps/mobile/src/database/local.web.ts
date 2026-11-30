@@ -11,8 +11,8 @@
 // state under the lock, so two tabs cannot clobber each other's queued operations. Other tabs are
 // notified through BroadcastChannel and drop their read cache.
 import { lineAmount } from "@sms/shared";
-import { retryDelay } from "../synchronization/backoff";
-import { SERVER_OP_ERROR } from "../synchronization/failure";
+import { retryDelay } from "../synchronization/backoff.ts";
+import { SERVER_OP_ERROR } from "../synchronization/failure.ts";
 import type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot } from "./local";
 
 export type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot };
@@ -29,31 +29,102 @@ const LEGACY_KEY = "sms.localdb.v1";
 const CHANNEL = "sms-local";
 
 const empty = (): State => ({ kv: {}, products: [], suppliers: [], customers: [], outbox: [], records: [], seq: 0 });
-const hasIDB = typeof indexedDB !== "undefined";
-const hasLS = typeof localStorage !== "undefined";
+
+/** Accessing either global can itself throw when the browser blocks site data. */
+const detect = (name: "indexedDB" | "localStorage"): boolean => {
+  try { return typeof (globalThis as any)[name] !== "undefined" && !!(globalThis as any)[name]; } catch { return false; }
+};
+const hasIDB = detect("indexedDB");
+const hasLS = detect("localStorage");
+
+/** A browser with no usable store: saving would only pretend, so every write fails loudly. */
+export class StorageUnavailableError extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`local_storage_unavailable:${reason}`);
+    this.name = "StorageUnavailableError";
+    this.reason = reason;
+  }
+}
 
 let cache: State | null = null;
-let dbPromise: Promise<IDBDatabase> | null = null;
+let dbPromise: Promise<IDBDatabase | null> | null = null;
 let writeChain: Promise<unknown> = Promise.resolve();
+/** Resolved lazily: a store can exist and still refuse to open (private mode, corrupt DB). */
+let backend: StorageBackend = hasIDB ? "indexeddb" : "none";
+let backendReason: string | null = hasIDB ? null : "indexeddb_missing";
+let backendResolved = false;
+
+/** Writing one byte is the only honest test: Safari private mode exposes localStorage and throws. */
+function localStorageUsable(): boolean {
+  if (!hasLS) return false;
+  try {
+    const probe = "__idukaa_storage_probe__";
+    localStorage.setItem(probe, "1");
+    localStorage.removeItem(probe);
+    return true;
+  } catch { return false; }
+}
+
+function resolveBackend(): StorageBackend {
+  if (backendResolved) return backend;
+  backendResolved = true;
+  if (hasIDB) { backend = "indexeddb"; backendReason = null; }
+  else if (localStorageUsable()) { backend = "localstorage"; backendReason = "indexeddb_missing"; }
+  else { backend = "none"; backendReason = hasLS ? "localstorage_blocked" : "no_storage"; }
+  return backend;
+}
 
 /** Which backend the current browser actually uses (shown on the Sync screen). */
-export const storageBackend = (): StorageBackend => (hasIDB ? "indexeddb" : "localstorage");
+export const storageBackend = (): StorageBackend => resolveBackend();
 
-function openDb(): Promise<IDBDatabase> {
+/** Whether unsynced work can be kept here at all, and the reason when it cannot. */
+export const storageStatus = (): { backend: StorageBackend; usable: boolean; reason: string | null } => {
+  const resolved = resolveBackend();
+  return { backend: resolved, usable: resolved !== "none", reason: resolved === "none" ? backendReason : null };
+};
+
+/**
+ * Open IndexedDB, degrading to localStorage when the database cannot be opened. Losing the browser's
+ * preferred store must not lose the queue: the same state is then written to localStorage, which
+ * still holds every pending operation. Returning null means "use the fallback".
+ */
+function openDb(): Promise<IDBDatabase | null> {
+  if (resolveBackend() !== "indexeddb") return Promise.resolve(null);
   if (!dbPromise) {
-    dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(IDB_NAME, 1);
+    dbPromise = new Promise<IDBDatabase | null>((resolve, reject) => {
+      let settled = false;
+      const degrade = (reason: string) => {
+        if (settled) return;
+        settled = true;
+        dbPromise = null;
+        if (localStorageUsable()) {
+          backend = "localstorage"; backendReason = reason;
+          console.warn(`[storage] IndexedDB unavailable (${reason}); continuing in localStorage`);
+          resolve(null);
+          return;
+        }
+        backend = "none"; backendReason = reason;
+        reject(new StorageUnavailableError(reason));
+      };
+      let req: IDBOpenDBRequest;
+      try { req = indexedDB.open(IDB_NAME, 1); } catch { degrade("indexeddb_open_threw"); return; }
       req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains(IDB_STORE)) req.result.createObjectStore(IDB_STORE); };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(req.error ?? new Error("indexeddb_open_failed"));
-      req.onblocked = () => reject(new Error("indexeddb_blocked"));
+      req.onsuccess = () => { if (settled) { req.result.close(); return; } settled = true; resolve(req.result); };
+      req.onerror = () => degrade("indexeddb_open_failed");
+      // `blocked` is another tab holding an older version. Silently switching store here would split
+      // one shop's queue across two backends, so it stays an error until that tab goes away.
+      req.onblocked = () => {
+        if (settled) return;
+        settled = true; dbPromise = null;
+        reject(new StorageUnavailableError("indexeddb_blocked"));
+      };
     });
   }
   return dbPromise;
 }
 
-async function idbRead(): Promise<State | null> {
-  const db = await openDb();
+function idbRead(db: IDBDatabase): Promise<State | null> {
   return new Promise<State | null>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readonly");
     const req = tx.objectStore(IDB_STORE).get(IDB_KEY);
@@ -62,8 +133,7 @@ async function idbRead(): Promise<State | null> {
   });
 }
 
-async function idbWrite(s: State): Promise<void> {
-  const db = await openDb();
+function idbWrite(db: IDBDatabase, s: State): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, "readwrite");
     tx.objectStore(IDB_STORE).put(s, IDB_KEY);
@@ -99,27 +169,47 @@ function normalizeProduct(p: WebProduct): WebProduct {
 
 function readLegacy(): State | null {
   if (!hasLS) return null;
-  try { const raw = localStorage.getItem(LEGACY_KEY); return raw ? normalize(JSON.parse(raw)) : null; } catch { return null; }
+  try { const raw = localStorage.getItem(LEGACY_KEY); return raw ? normalize(JSON.parse(raw)) : null; }
+  catch (e) {
+    // An unreadable stored payload is not the same as an empty store; say so instead of starting
+    // fresh, because writing over it would discard the only copy of queued work.
+    if (e instanceof SyntaxError) { console.warn("[storage] stored data is not valid JSON; ignoring it", e); return null; }
+    throw new StorageUnavailableError("localstorage_read_failed");
+  }
 }
-function writeLegacy(s: State) { if (hasLS) localStorage.setItem(LEGACY_KEY, JSON.stringify(s)); }
+function writeLegacy(s: State) {
+  if (!hasLS) throw new StorageUnavailableError("no_storage");
+  try { localStorage.setItem(LEGACY_KEY, JSON.stringify(s)); }
+  catch (e) {
+    // Quota keeps its own name so the screen can say "storage full"; a browser that blocks site
+    // data is a different problem and is named as one. Either way the write is never called saved.
+    if ((e as { name?: string } | null)?.name === "QuotaExceededError") throw e;
+    throw new StorageUnavailableError("localstorage_write_failed");
+  }
+}
 
 const channel: BroadcastChannel | null = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(CHANNEL) : null;
 channel?.addEventListener("message", () => { cache = null; }); // another tab changed state
 
 async function readState(): Promise<State> {
   if (cache) return cache;
-  if (!hasIDB) return (cache = readLegacy() ?? empty());
-  const stored = await idbRead();
+  const db = await openDb();
+  // No usable backend: start empty in memory and let the first write fail loudly, instead of
+  // reading a store the browser has already refused to open.
+  if (!db) return (cache = resolveBackend() === "localstorage" ? readLegacy() ?? empty() : empty());
+  const stored = await idbRead(db);
   if (stored) return (cache = normalize(stored));
   const legacy = readLegacy(); // one-time import from the previous web adapter
   const initial = legacy ?? empty();
-  await idbWrite(initial);
+  await idbWrite(db, initial);
   return (cache = initial);
 }
 
 async function persist(s: State) {
-  if (hasIDB) await idbWrite(s);
-  else writeLegacy(s);
+  const db = await openDb();
+  if (db) await idbWrite(db, s);
+  else if (resolveBackend() === "localstorage") writeLegacy(s);
+  else throw new StorageUnavailableError(backendReason ?? "no_storage");
   cache = s;
   channel?.postMessage("changed");
 }
@@ -131,7 +221,11 @@ function mutate<T>(fn: (s: State) => T): Promise<T> {
       cache = null; // re-read under the lock: another tab may have written
       const s = await readState();
       const result = fn(s);
-      await persist(s);
+      try { await persist(s); }
+      // The mutation was applied to an object the cache now holds. If it could not be written, that
+      // cache would make an unsaved sale look saved (reports, counters, even a later push); drop it
+      // so the next read reflects the durable state, and let the caller report the failure.
+      catch (e) { cache = null; throw e; }
       return result;
     };
     const locks = typeof navigator !== "undefined" ? (navigator as any).locks : undefined;
@@ -143,6 +237,7 @@ function mutate<T>(fn: (s: State) => T): Promise<T> {
 }
 
 export async function initDb() {
+  resolveBackend();
   const initial = await readState();
   const bound = initial.kv["local.shop"] ?? null;
   // Migrate rows written before shop-scoping existed. The previous adapter deleted another
@@ -153,7 +248,8 @@ export async function initDb() {
       for (const o of s.outbox) if (!o.shop_id) o.shop_id = bound;
     });
   }
-  if (!hasIDB) writeLegacy(cache ?? empty()); // make sure a fresh store exists
+  // A store that just degraded to localStorage must exist before the first read of the day.
+  if (resolveBackend() !== "indexeddb") writeLegacy(cache ?? empty());
 }
 
 export const kvGet = async (k: string) => (await readState()).kv[k] ?? null;
@@ -189,7 +285,7 @@ export async function storageUsage(): Promise<StorageUsageSnapshot> {
     }
   } catch { /* the browser does not expose an estimate */ }
   return {
-    backend: hasIDB ? "indexeddb" : "localstorage",
+    backend: resolveBackend(),
     totalBytes: bytes(s),
     availableBytes,
     deviceTotalBytes,
@@ -396,6 +492,10 @@ export async function markRetry(opIds: string[], message: string) {
   await mutate((s) => {
     for (const id of opIds) {
       const r = s.outbox.find((x) => x.op_id === id); if (!r) continue;
+      // A batch can be applied and then fail midway (a 413 split, a dropped second half), and the
+      // caller marks every row it sent. An operation the server already confirmed must never be
+      // turned back into 'retry': it would show as pending work and be pushed a second time.
+      if (r.status !== "pending" && r.status !== "retry" && r.status !== "pending_approval") continue;
       r.attempts += 1;
       const delay = Math.min(5000 * 2 ** r.attempts, 15 * 60_000) * (0.8 + Math.random() * 0.4); // exponential backoff + jitter
       r.status = "retry"; r.next_attempt_at = now + delay; r.message = message;

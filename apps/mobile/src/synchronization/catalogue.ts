@@ -57,7 +57,8 @@ export function syncFailureCode(error: unknown, apiStatus?: number): SyncFailure
   if (e?.name === "NetworkError") return e.message === "timeout" ? "timeout" : "network";
   // The browser refusing a write because the origin is out of quota looks exactly like "no
   // internet" to a user, but waiting never helps and reloading loses what was just downloaded.
-  if (e?.name === "QuotaExceededError" || /quota|storage full/i.test(`${e?.name ?? ""} ${e?.message ?? ""}`)) return "storage";
+  if (e?.name === "QuotaExceededError" || e?.name === "StorageUnavailableError"
+    || /quota|storage full/i.test(`${e?.name ?? ""} ${e?.message ?? ""}`)) return "storage";
   // A failed write on this device is NOT a server problem, and saying so sends the user (and the
   // next debugging session) after the wrong cause. SQLite reports statement errors as
   // ERR_INTERNAL_SQLITE_ERROR with the reason in the message (e.g. "13 values for 14 columns").

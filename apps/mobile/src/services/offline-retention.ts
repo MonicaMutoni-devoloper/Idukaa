@@ -104,29 +104,32 @@ interface ParsedCacheKey {
   markerMonth?: string;
 }
 
+/** `Array.prototype.at` is missing on Safari < 15.4 and Chromium < 92; index access works everywhere. */
+const fromEnd = (list: string[], offset: number): string | null => list[list.length - offset] ?? null;
+
 /** Split cache keys around their ISO instants: ISO timestamps themselves contain colons. */
 function parseCacheKey(key: string): ParsedCacheKey | null {
   if (key.startsWith("report:v2:")) {
     const rest = key.slice("report:v2:".length);
     const stamps = rest.match(ISO_INSTANT) ?? [];
-    const from = stamps.at(-2) ?? null;
-    const to = stamps.at(-1) ?? null;
+    const from = fromEnd(stamps, 2);
+    const to = fromEnd(stamps, 1);
     const shopId = from ? rest.slice(0, rest.indexOf(from)).split(":")[0] ?? null : null;
     return { kind: "report", shopId, from, to };
   }
   if (key.startsWith("dashboard:v3:")) {
     const rest = key.slice("dashboard:v3:".length);
     const stamps = rest.match(ISO_INSTANT) ?? [];
-    const from = stamps.at(-2) ?? null;
-    const to = stamps.at(-1) ?? null;
+    const from = fromEnd(stamps, 2);
+    const to = fromEnd(stamps, 1);
     const shopId = from ? rest.slice(0, rest.indexOf(from)).split(":")[0] ?? null : null;
     return { kind: "dashboard", shopId, from, to };
   }
   if (key.startsWith("profitability:")) {
     const rest = key.slice("profitability:".length);
     const stamps = rest.match(ISO_INSTANT) ?? [];
-    const from = stamps.at(-2) ?? null;
-    const to = stamps.at(-1) ?? null;
+    const from = fromEnd(stamps, 2);
+    const to = fromEnd(stamps, 1);
     const shopId = from ? rest.slice(0, rest.indexOf(from)).split(":")[0] ?? null : null;
     return { kind: "profitability", shopId, from, to };
   }

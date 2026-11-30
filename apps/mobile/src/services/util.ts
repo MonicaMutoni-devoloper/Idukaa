@@ -1,7 +1,23 @@
 import * as Crypto from "expo-crypto";
 import { dayRange, formatQty, kigaliDay, parseQty, presetRange as calendarRange } from "@sms/shared";
+import { createUuid } from "./uuid.ts";
 
-export const uuid = () => Crypto.randomUUID();
+/**
+ * A v4 UUID that also works outside a secure context. `crypto.randomUUID` only exists on HTTPS and
+ * localhost, so a shop opening the web app over plain http:// on a LAN address (or an older iOS
+ * Safari / Chromium WebView) would throw here — and every sale, expense, stock change and device id
+ * needs an id before it can be queued for sync. `getRandomValues` works in insecure contexts too.
+ * The rules (and the weak last resort) live in `uuid.ts` so they are testable on plain Node.
+ */
+let warnedInsecure = false;
+export const uuid = (): string => createUuid(Crypto, {
+  onInsecure: () => {
+    if (warnedInsecure) return;
+    warnedInsecure = true;
+    console.warn("[uuid] crypto.getRandomValues is unavailable; ids now come from Math.random. "
+      + "Reopen Idukaa in a supported browser to guarantee unique operation ids.");
+  },
+});
 export type Preset = "today" | "yesterday" | "week" | "month" | "year";
 export type Range = { from: string; to: string };
 

@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Platform, Pressable, Text, View } from "react-native";
 import { Slot } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import * as Crypto from "expo-crypto";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSession } from "../src/services/api";
 import { usePwaInstall } from "../src/services/pwa-install";
 import { usePrecacheProgress } from "../src/services/precache-progress";
-import { initDb, kvGet, kvSet } from "../src/database";
+import { uuid } from "../src/services/util";
+import { initDb, kvGet, kvSet, storageStatus } from "../src/database";
 import { refreshCounts, startSyncEngine, syncNow } from "../src/synchronization/engine";
 import { Banner, Button, Toaster } from "../src/components/ui";
 import { applyWebChrome, loadThemeMode, useEffectiveScheme, space, useTheme } from "../src/theme/tokens";
@@ -19,7 +19,8 @@ import {
 
 async function initDbPlatform() {
   await initDb();
-  if (!(await kvGet("device_id"))) await kvSet("device_id", Crypto.randomUUID());
+  // `uuid` falls back when `crypto.randomUUID` is unavailable (plain http:// on a LAN address).
+  if (!(await kvGet("device_id"))) await kvSet("device_id", uuid());
 }
 
 /** A route render failure must never leave the web page on the dark body colour with no text. */
@@ -43,6 +44,8 @@ export function ErrorBoundary({ error, retry }: { error: Error; retry: () => voi
 
 export default function Root() {
   const [ready, setReady] = useState(false);
+  // Set when neither IndexedDB nor localStorage can hold data: saves would only appear to work.
+  const [storageBlocked, setStorageBlocked] = useState<string | null>(null);
   // Root is mounted exactly once for the life of the app, so this overlay can never replay on a
   // route change, a shop switch, a sync or a sign-in. Only a real launch resolves a new mode.
   const [intro, setIntro] = useState<IntroMode>("loading");
@@ -82,6 +85,7 @@ export default function Root() {
     let cancelled = false;
     (async () => {
       await initDbPlatform();
+      { const s = storageStatus(); if (!s.usable) setStorageBlocked(s.reason ?? "no_storage"); }
       // The preview is build-time gated and requested explicitly with `?intro=preview` or
       // `shopmgmt:///?intro=preview`. It never clears or rewrites the real completion flag.
       if (INTRO_PREVIEW_ENABLED) {
@@ -108,6 +112,7 @@ export default function Root() {
     })().catch((error) => {
       console.error("Startup failed", error);
       if (!cancelled) {
+        const s = storageStatus(); if (!s.usable) setStorageBlocked(s.reason ?? "no_storage");
         // A storage failure must not leave the brand overlay blocking a spinner forever.
         if (!introResolved.current) setIntro("done");
         setReady(true);
@@ -135,9 +140,13 @@ export default function Root() {
           <ActivityIndicator size="large" color={c.primary} />
         </View>
       )}
-      {precache || updateReady ? (
+      {precache || updateReady || storageBlocked ? (
         <View pointerEvents="box-none" style={{ position: "absolute", top: insets.top + space.md, left: 0, right: 0, alignItems: "center", paddingHorizontal: space.lg }}>
           <View style={{ width: "100%", maxWidth: 520, gap: space.sm }}>
+            {storageBlocked ? (
+              /* Without a local store nothing can be queued, so say why instead of failing per save. */
+              <Banner tone="danger" title={t("storage.blockedTitle")} text={t("storage.blockedText")} />
+            ) : null}
             {precache ? (
               /* Only the worker can report this, so it never claims "ready" on a guess. */
               <Banner tone="ok"

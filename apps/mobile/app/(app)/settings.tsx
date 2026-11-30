@@ -160,7 +160,7 @@ export default function Settings() {
   const shopLabel = shop?.name ?? me?.shopName ?? null;
   const email = me?.email ?? null;
   const profileName = me?.name ?? user?.name ?? "";
-  const storageLabel = storage === "sqlite" ? t("sync.storageSqlite") : storage === "indexeddb" ? t("sync.storageIdb") : t("sync.storageLs");
+  const storageLabel = storage === "sqlite" ? t("sync.storageSqlite") : storage === "indexeddb" ? t("sync.storageIdb") : storage === "localstorage" ? t("sync.storageLs") : t("sync.storageNone");
   const appearanceLabel = t(`appearance.${appearanceMode}` as Key);
 
   return (

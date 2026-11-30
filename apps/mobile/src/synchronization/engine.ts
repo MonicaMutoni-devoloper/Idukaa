@@ -251,7 +251,9 @@ export async function fullResync(): Promise<void> {
  */
 export function syncNow(force = false): Promise<void> {
   if (inFlight) {
-    if (force) rerunRequested = true;
+    // Reconnected or pressed while a pass is running: queue a forced pass AND drop the current
+    // wait, so a pass that is about to fail cannot re-arm a backoff for a server we can reach again.
+    if (force) { rerunRequested = true; failureStreak = 0; clearRetry(); }
     return inFlight;
   }
   // A press is a fresh start: drop the backoff so the attempt is not delayed by it.
@@ -306,7 +308,11 @@ export function startSyncEngine() {
     useSync.setState({ online });
     // Coming back online is the one moment a wait makes no sense: try immediately and reset the
     // schedule, so reconnecting after an outage recovers at once instead of after the backoff.
-    if (online) { failureStreak = 0; clearRetry(); void syncNow(); }
+    // `force` also clears each queued row's own `next_attempt_at`: after a long outage the backoff
+    // can be up to 15 minutes ahead, and a plain pass would see "nothing due" and leave the queue
+    // sitting there until that time even though the connection is back. The session is kept, so
+    // none of this asks the user to sign in again — only a server-rejected credential does.
+    if (online) void syncNow(true);
   });
   // The realtime channel already delivers changes instantly. When it is healthy, a 30-second full
   // pass is wasted battery/data, so keep a five-minute safety poll; without it, poll normally.
@@ -320,10 +326,13 @@ export function startSyncEngine() {
     lastPoll = Date.now();
     void syncNow();
   }, 30_000);
-  AppState.addEventListener("change", s => { if (s === "active") void syncNow(); });
+  // Waking is the same "the wait no longer applies" moment as reconnecting: the pass may have been
+  // suspended mid-outage, and rows can still carry a delay of up to 15 minutes. Forced here too.
+  AppState.addEventListener("change", s => { if (s === "active") void syncNow(true); });
   // Signing in again (after an expired session) resumes the queue immediately — the work recorded
   // while signed out was never discarded, so this is the only recovery step a user needs to take.
-  useSession.subscribe((s, prev) => { if (s.token && !prev.token) void syncNow(); });
+  // Forced, so rows that had backed off do not wait out their delay before being pushed.
+  useSession.subscribe((s, prev) => { if (s.token && !prev.token) void syncNow(true); });
   // Push channel. It never carries data: a change frame runs the same pass above, so the poll
   // remains a complete fallback and a missed frame cannot desynchronise a device.
   startRealtime({ onChange: nudgeSync, onStatus: (live) => useSync.setState({ live }) });

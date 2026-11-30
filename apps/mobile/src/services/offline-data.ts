@@ -458,7 +458,7 @@ async function runPreparation(force: boolean, changed: boolean): Promise<Offline
       }
       const oldestSavedMonth = [...selection.months].reverse().find((month) => savedMonths.has(month)) ?? null;
       archive = {
-        earliestMonth: selection.months.at(-1) ?? null,
+        earliestMonth: selection.months[selection.months.length - 1] ?? null,
         oldestSavedMonth,
         savedMonths: savedMonths.size,
         totalMonths: selection.months.length,
@@ -590,8 +590,9 @@ const ISO_INSTANT = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z/g;
 function cacheRange(key: string, parsed: any): { from: string; to: string } | null {
   if (typeof parsed?.from === "string" && typeof parsed?.to === "string") return { from: parsed.from, to: parsed.to };
   const matches = key.match(ISO_INSTANT);
-  const from = matches?.at(-2);
-  const to = matches?.at(-1);
+  // `Array.prototype.at` is missing on Safari < 15.4 and Chromium < 92; index access works everywhere.
+  const from = matches && matches.length >= 2 ? matches[matches.length - 2] : undefined;
+  const to = matches?.length ? matches[matches.length - 1] : undefined;
   return from && to ? { from, to } : null;
 }
 

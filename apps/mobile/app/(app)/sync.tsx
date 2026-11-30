@@ -94,7 +94,7 @@ export default function SyncScreen() {
         </Card>
         <Card style={{ flexGrow: 1, flexBasis: 190, gap: 4 }}>
           <Text style={{ color: c.muted, ...type.caption, textTransform: "uppercase" }}>{t("sync.storage")}</Text>
-          <Text style={{ color: c.ink, fontWeight: "700", fontSize: 14 }}>{storage === "sqlite" ? t("sync.storageSqlite") : storage === "indexeddb" ? t("sync.storageIdb") : t("sync.storageLs")}</Text>
+          <Text style={{ color: c.ink, fontWeight: "700", fontSize: 14 }}>{storage === "sqlite" ? t("sync.storageSqlite") : storage === "indexeddb" ? t("sync.storageIdb") : storage === "localstorage" ? t("sync.storageLs") : t("sync.storageNone")}</Text>
           <Text style={{ color: c.muted, fontSize: 12 }}>{t("sync.storageHelp")}</Text>
         </Card>
       </View>

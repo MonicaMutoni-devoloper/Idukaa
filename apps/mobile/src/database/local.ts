@@ -13,9 +13,12 @@ import { SERVER_OP_ERROR } from "../synchronization/failure";
 let _db: SQLite.SQLiteDatabase | null = null;
 const db = async () => (_db ??= await SQLite.openDatabaseAsync("shop.db"));
 
-export type StorageBackend = "sqlite" | "indexeddb" | "localstorage";
+export type StorageBackend = "sqlite" | "indexeddb" | "localstorage" | "none";
 /** Native builds keep business data in SQLite; the web adapter overrides this. */
 export const storageBackend = (): StorageBackend => "sqlite";
+/** SQLite is always writable; the web adapter reports a browser that blocks all local storage. */
+export const storageStatus = (): { backend: StorageBackend; usable: boolean; reason: string | null } =>
+  ({ backend: "sqlite", usable: true, reason: null });
 
 export type OutboxStatus = "pending" | "retry" | "synced" | "conflict" | "rejected" | "pending_approval";
 export interface OutboxRow { seq: number; op_id: string; user_id: string; shop_id: string | null; type: string; payload: string; deltas: string; status: OutboxStatus; attempts: number; next_attempt_at: number; message: string | null; created_at: string; synced_at?: string | null }
@@ -328,7 +331,13 @@ export async function markRetry(opIds: string[], message: string) {
   const d = await db();
   await d.withTransactionAsync(async () => {
     for (const id of opIds) {
-      const r = await d.getFirstAsync<{ attempts: number }>("SELECT attempts FROM outbox WHERE op_id=?", [id]); const n = (r?.attempts ?? 0) + 1;
+      // A batch can be applied and then fail midway (a 413 split, a dropped second half), and the
+      // caller marks every row it sent. An operation the server already confirmed must never be
+      // turned back into 'retry': it would show as pending work and be pushed a second time.
+      const r = await d.getFirstAsync<{ attempts: number }>(
+        "SELECT attempts FROM outbox WHERE op_id=? AND status IN ('pending','retry','pending_approval')", [id]);
+      if (!r) continue;
+      const n = (r.attempts ?? 0) + 1;
       const delay = Math.min(5000 * 2 ** n, 15 * 60_000) * (0.8 + Math.random() * 0.4); // exponential backoff + jitter
       await d.runAsync("UPDATE outbox SET status='retry', attempts=?, next_attempt_at=?, message=? WHERE op_id=?", [n, Date.now() + delay, message, id]);
     }
