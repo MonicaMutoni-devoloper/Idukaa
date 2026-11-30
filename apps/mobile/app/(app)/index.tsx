@@ -6,6 +6,7 @@ import { Badge, Banner, Button, Card, Empty, ErrorState, Screen, Segmented, Skel
 import { Icon, type IconName } from "../../src/components/icons";
 import { PeriodSelector } from "../../src/components/date-range-picker";
 import { OfflineReadinessStrip } from "../../src/components/offline-download";
+import { actionLabel } from "../../src/services/action-labels";
 import { CompareBars, ProductRanking, StockHealthBar, TrendBars } from "../../src/components/charts";
 import { Appear, Disclosure } from "../../src/components/motion";
 import { useT, type Key } from "../../src/localization";
@@ -80,35 +81,6 @@ type Dashboard = DashboardPayload;
 /** True when this device holds at least one record inside the range, so local figures describe it. */
 const localInRange = (r: LocalDashboardResult, to: string) =>
   !!r.coverageFrom && r.coverageFrom < to && r.counts.inRange > 0;
-
-const ACTION_KEYS: Record<string, Key> = {
-  "op.sale.create": "dash.act.sale",
-  // A repayment is money received against an older credit, never a sale.
-  "op.credit.payment.create": "dash.act.payment",
-  "credit.payment.create": "dash.act.payment",
-  "op.customer.upsert": "dash.act.customer",
-  "op.customer.create": "dash.act.customer",
-  "customer.upsert": "dash.act.customer",
-  "shop.upsert": "dash.act.policy",
-  "op.receipt.create": "dash.act.receipt",
-  "op.purchase.create": "dash.act.purchase",
-  "op.expense.create": "dash.act.expense",
-  "op.count.submit": "dash.act.count",
-  "op.adjustment.request": "dash.act.adjustment",
-  "op.product.upsert": "dash.act.product",
-  "product.create": "dash.act.productCreate",
-  "product.update": "dash.act.product",
-  "op.supplier.upsert": "dash.act.supplier",
-  "adjustment.approved": "dash.act.approved",
-  "adjustment.rejected": "dash.act.rejected",
-  "conflict.resolved": "dash.act.conflictResolved",
-  "investigation.update": "dash.act.investigation",
-  "purchase.below_cost": "dash.act.belowCost",
-  "sale.void": "dash.act.void",
-  "sale.discount": "dash.act.discount",
-  "product.price_from_purchase": "dash.act.price",
-  "shop.policy.update": "dash.act.policy",
-};
 
 function Kpi({ label, value, hint, delta, tone, restricted, testID }: {
   label: string; value: string; hint?: string; delta?: Change | null; tone?: string; restricted?: boolean; testID?: string;
@@ -633,10 +605,6 @@ export default function Home() {
         .join(" · ")
     : "";
 
-  const actionLabel = (action: string) => {
-    const key = ACTION_KEYS[action];
-    return key ? t(key) : action.replace(/^op\./, "").replace(/[._]/g, " ");
-  };
 
   /* ---- presentation-layer decisions (see src/services/dashboard-view.ts) ---- */
   const finVisible = !!data?.permissions?.financials;
@@ -808,7 +776,7 @@ export default function Home() {
                 <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm, paddingVertical: 7, borderTopWidth: 1, borderTopColor: c.line }}>
                   <View style={{ width: 6, height: 6, borderRadius: 3, marginTop: 5, backgroundColor: a.action.startsWith("adjustment") || a.action.startsWith("conflict") ? c.accent : a.action.startsWith("op.") ? c.primary : c.lineStrong }} />
                   <View style={{ flex: 1, gap: 1 }}>
-                    <Text style={{ color: c.ink, fontSize: 13, fontWeight: "600" }}>{actionLabel(a.action)}</Text>
+                    <Text style={{ color: c.ink, fontSize: 13, fontWeight: "600" }}>{actionLabel(t, a.action)}</Text>
                     <Text numberOfLines={1} style={{ color: c.muted, fontSize: 11 }}>
                       {a.productName ?? a.purchaseReference ?? a.reason ?? t("appr.entity")}
                       {a.actor ? ` · ${a.actor}` : ""}

@@ -262,7 +262,7 @@ export default function AppLayout() {
               onPress={() => router.push(item.href as any)}
               style={({ pressed }) => ({ flex: 1, minHeight: 56, alignItems: "center", justifyContent: "center", gap: 4, opacity: pressed ? 0.7 : 1 })}>
               <TabIndicator active={on} />
-              <Text numberOfLines={1} style={{ color: on ? c.primaryStrong : c.muted, fontWeight: "700", fontSize: 11, paddingHorizontal: 2 }}>{t(item.key)}</Text>
+              <Text numberOfLines={1} style={{ color: on ? c.primaryStrong : c.muted, fontWeight: "700", fontSize: 11, paddingHorizontal: 2 }}>{t(item.short ?? item.key)}</Text>
             </Pressable>
           );
         })}

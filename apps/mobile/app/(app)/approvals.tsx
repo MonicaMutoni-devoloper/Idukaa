@@ -3,6 +3,7 @@ import { Text, View } from "react-native";
 import { formatQty, formatRwf } from "@sms/shared";
 import { Badge, Banner, Button, Card, DataTable, Empty, ErrorState, Field, Loading, Screen, Segmented, useToasts } from "../../src/components/ui";
 import { useT, type Key } from "../../src/localization";
+import { actionLabel } from "../../src/services/action-labels";
 import { request, useSession } from "../../src/services/api";
 import { decideCreditSale, getPendingCreditSales, type PendingCreditSale } from "../../src/services/business";
 import { useSync } from "../../src/synchronization/engine";
@@ -167,7 +168,7 @@ export default function Approvals() {
           {tab === "activity" ? (
             <DataTable rows={log} cols={[
               { key: "at", title: t("common.date"), width: 1.4, render: (r) => <Text style={{ color: c.inkSoft, fontSize: 12 }}>{new Date(r.at).toLocaleString()}</Text> },
-              { key: "action", title: t("appr.event"), width: 1.6 },
+              { key: "action", title: t("appr.event"), width: 1.6, render: (r) => <Text style={{ color: c.inkSoft, fontSize: 13 }}>{actionLabel(t, r.action)}</Text> },
               { key: "actor", title: t("appr.actor"), width: 1.2 },
               { key: "entity", title: t("appr.entity"), width: 1 },
             ]} empty={<Empty icon="chart" title={t("appr.noActivity")} description={t("appr.noActivityDesc")} />} />

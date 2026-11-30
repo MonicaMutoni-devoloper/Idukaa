@@ -288,6 +288,11 @@ export function DataTable<R extends Record<string, any>>({ cols, rows, onRow, ro
                 <View style={{ alignItems: "flex-end", flexShrink: 1 }}>{cell(col, r)}</View>
               </View>
             ))}
+            {/* An untitled column holds row actions (Enter shop, Approve, Suspend …). Dropping the
+                title filter above used to drop these too, which left phones with no way to act on a row. */}
+            {cols.filter((col) => !col.hideOnMobile && !col.title).map((col) => (
+              <View key={col.key} style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: space.sm }}>{cell(col, r)}</View>
+            ))}
           </Card>
         </Pressable>
       </Appear>))}

@@ -1,7 +1,7 @@
 import type { Role } from "@sms/shared";
 import type { Key } from "./localization";
 
-export interface NavItem { href: string; key: Key; description?: Key }
+export interface NavItem { href: string; key: Key; description?: Key; /** Phone tab-bar label when the full one cannot fit, e.g. "User & Shop Management". */ short?: Key }
 export interface NavGroup { label: Key; items: NavItem[] }
 
 /** One navigation definition per role, used by the desktop sidebar, the phone tab bar and More. */
@@ -59,8 +59,8 @@ export const NAV: Record<Role, NavGroup[]> = {
   system_admin: [
     { label: "nav.groupSystem", items: [
       { href: "/admin", key: "admin.overview", description: "admin.overviewDesc" },
-      { href: "/admin/access", key: "admin.userShopAccess", description: "admin.userShopAccessDesc" },
-      { href: "/admin/applications", key: "admin.applications", description: "admin.applicationsDesc" },
+      { href: "/admin/access", key: "admin.userShopAccess", description: "admin.userShopAccessDesc", short: "nav.shortAccess" },
+      { href: "/admin/applications", key: "admin.applications", description: "admin.applicationsDesc", short: "nav.shortApplications" },
       { href: "/admin/shops", key: "admin.shops", description: "admin.shopsDesc" },
       { href: "/admin/subscriptions", key: "admin.subscriptions", description: "admin.subscriptionsDesc" },
       { href: "/admin/users", key: "admin.users", description: "admin.usersDesc" },

@@ -17,6 +17,8 @@ export const en = {
 
   "nav.home": "Overview", "nav.sell": "Sell", "nav.expense": "Expenses", "nav.stock": "Stock",
   "nav.sync": "Sync", "nav.approvals": "Approvals", "nav.reports": "Reports", "nav.settings": "Settings", "nav.more": "More",
+  // Phone tab bar only: the full admin labels do not fit a fifth of a phone screen.
+  "nav.shortAccess": "Access", "nav.shortApplications": "Applications",
   "nav.groupOperations": "Operations", "nav.groupOversight": "Oversight", "nav.groupSystem": "Administration", "nav.groupAdmin": "Account",
   "nav.homeDesc": "Today at a glance", "nav.sellDesc": "Record a sale", "nav.stockDesc": "Products and counts",
   "nav.expenseDesc": "Record money spent", "nav.syncDesc": "Saved work and conflicts", "nav.settingsDesc": "Account and language",
@@ -77,6 +79,9 @@ export const en = {
   "update.upToDate": "You are on the latest version.", "update.checking": "Checking…",
   "sync.subtitle": "Saved work, retries and conflicts.", "sync.connection": "Connection", "sync.needsReview": "Needs review",
   "sync.issuesHelp": "Conflicts or rejected operations", "sync.storage": "Storage",
+  "sync.storageNone": "Unavailable in this browser",
+  "storage.blockedTitle": "Nothing can be saved in this browser",
+  "storage.blockedText": "Idukaa keeps unsynced sales on this device, but this browser is blocking local storage (private browsing, or site data that is not allowed). Allow cookies and site data for this address, or open Idukaa in Chrome, Edge, Firefox or Safari, before recording a sale.",
   "sync.storageHelp": "Where unsynced work is kept on this device.", "sync.storageSqlite": "SQLite (device)",
   "sync.storageIdb": "IndexedDB (browser)", "sync.storageLs": "Browser storage", "sync.awaitingApproval": "Awaiting approval",
   "sync.opType": "Operation", "sync.savedAt": "Saved", "sync.message": "Details",
