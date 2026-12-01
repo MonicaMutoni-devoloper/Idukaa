@@ -12,7 +12,7 @@
 // notified through BroadcastChannel and drop their read cache.
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff.ts";
-import { SERVER_OP_ERROR } from "../synchronization/failure.ts";
+import { SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure.ts";
 import type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot } from "./local";
 
 export type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot };
@@ -438,9 +438,27 @@ export async function applyResults(results: { opId: string; status: string; mess
       // optimistic figure stays and the operation AND everything queued behind it are held for a
       // later retry. Work is never turned into a conflict just because the server had a bad moment.
       if (r.status === "conflict" && r.message === SERVER_OP_ERROR) {
+        const attempts = row.attempts + 1;
+        // A defect that fails on the same operation every time makes that hold permanent: every
+        // later sale waits behind it for ever. Past the limit this operation alone is filed under
+        // "Needs review" (kept, never deleted, with its optimistic figure released because the
+        // server rolled it back) and the work behind it is released in its original order.
+        if (escalateServerError(attempts)) {
+          for (const [pid, q] of Object.entries(JSON.parse(row.deltas) as Record<string, number>)) {
+            const p = s.products.find((x) => x.id === pid); if (p) p.pending_delta -= q;
+          }
+          row.status = "conflict";
+          row.message = SERVER_ERROR_PERSISTENT;
+          row.attempts = attempts;
+          row.deltas = "{}";
+          for (const h of s.outbox) {
+            if (h.seq > row.seq && (h.status === "pending" || h.status === "retry")) h.next_attempt_at = 0;
+          }
+          continue;
+        }
         // One shared retry time: the held operation and everything behind it become due together,
         // so they are pushed in their original order rather than racing each other.
-        const at = Date.now() + retryDelay(row.attempts + 1);
+        const at = Date.now() + retryDelay(attempts);
         for (const h of s.outbox) {
           if (h.seq < row.seq || (h.status !== "pending" && h.status !== "retry" && h.status !== "pending_approval")) continue;
           h.attempts += 1;

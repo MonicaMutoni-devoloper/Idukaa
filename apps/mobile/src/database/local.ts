@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { Paths } from "expo-file-system";
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff";
-import { SERVER_OP_ERROR } from "../synchronization/failure";
+import { SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure";
 
 /**
  * Local persistent store. Every operation is saved here in ONE SQLite transaction (with its optimistic stock delta)
@@ -275,16 +275,30 @@ export async function applyResults(results: { opId: string; status: string; mess
   const d = await db();
   await d.withTransactionAsync(async () => {
     for (const r of results) {
-      const row = await d.getFirstAsync<OutboxRow & { type: string; payload: string; seq: number }>("SELECT deltas, type, payload, status, seq FROM outbox WHERE op_id=?", [r.opId]); if (!row) continue;
+      const row = await d.getFirstAsync<OutboxRow & { type: string; payload: string; seq: number }>("SELECT deltas, type, payload, status, seq, attempts FROM outbox WHERE op_id=?", [r.opId]); if (!row) continue;
       // The server failed on this operation (not a business rule): nothing was applied, so the
       // optimistic figure stays and the operation AND everything queued behind it are held for a
       // later retry. Work is never turned into a conflict just because the server had a bad moment.
       if (r.status === "conflict" && r.message === SERVER_OP_ERROR) {
+        const attempts = (row.attempts ?? 0) + 1;
+        // A defect that fails on the same operation every time makes that hold permanent: every
+        // later sale waits behind it for ever. Past the limit this operation alone is filed under
+        // "Needs review" (kept, never deleted, with its optimistic figure released because the
+        // server rolled it back) and the work behind it is released in its original order.
+        if (escalateServerError(attempts)) {
+          for (const [pid, q] of Object.entries(JSON.parse(row.deltas) as Record<string, number>)) {
+            await d.runAsync("UPDATE products SET pending_delta = pending_delta - ? WHERE id=?", [q, pid]);
+          }
+          await d.runAsync("UPDATE outbox SET status='conflict', attempts=?, message=?, deltas='{}' WHERE op_id=?",
+            [attempts, SERVER_ERROR_PERSISTENT, row.op_id]);
+          await d.runAsync("UPDATE outbox SET next_attempt_at=0 WHERE seq>? AND status IN ('pending','retry')", [row.seq]);
+          continue;
+        }
         const held = await d.getAllAsync<{ op_id: string; attempts: number }>(
           "SELECT op_id, attempts FROM outbox WHERE seq>=? AND status IN ('pending','retry','pending_approval') ORDER BY seq", [row.seq]);
         // One shared retry time: the held operation and everything behind it become due together,
         // so they are pushed in their original order rather than racing each other.
-        const at = Date.now() + retryDelay((held[0]?.attempts ?? 0) + 1);
+        const at = Date.now() + retryDelay(attempts);
         for (const h of held) {
           await d.runAsync("UPDATE outbox SET status='retry', attempts=?, next_attempt_at=?, message=? WHERE op_id=?",
             [(h.attempts ?? 0) + 1, at, SERVER_OP_ERROR, h.op_id]);

@@ -10,6 +10,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { RETRY_BASE_MS, RETRY_MAX_MS, nextStreak, retryDelay } from "../src/synchronization/backoff.ts";
 import { syncFailureCode } from "../src/synchronization/catalogue.ts";
+import {
+  AWAITING_OWNER, SERVER_ERROR_ATTEMPT_LIMIT, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError,
+} from "../src/synchronization/failure.ts";
 
 const mid = () => 0.5; // 0.8 + 0.5 * 0.4 = 1.0, so the base schedule is exact
 
@@ -56,6 +59,21 @@ test("each HTTP status is reported as the cause the user can act on", () => {
   assert.equal(syncFailureCode({}, 500), "server_500", "an answered 500 is ours to fix, not a cold start");
   assert.equal(syncFailureCode({}, 400), "server_400");
   assert.equal(syncFailureCode({}, 409), "server_409");
+});
+
+test("one permanently failing operation stops holding the queue, but only after bounded retries", () => {
+  assert.equal(escalateServerError(0), false, "the first attempt is not a defect");
+  assert.equal(escalateServerError(SERVER_ERROR_ATTEMPT_LIMIT - 1), false);
+  assert.equal(escalateServerError(SERVER_ERROR_ATTEMPT_LIMIT), true, "the limit itself escalates");
+  assert.equal(escalateServerError(SERVER_ERROR_ATTEMPT_LIMIT + 100), true);
+  assert.ok(SERVER_ERROR_ATTEMPT_LIMIT > 1, "one bad moment must never file a record under review");
+  assert.ok(SERVER_ERROR_ATTEMPT_LIMIT <= 20, "a stuck queue must not wait for hours");
+});
+
+test("a held record and an escalated one each say what happened", () => {
+  assert.notEqual(AWAITING_OWNER, SERVER_OP_ERROR, "waiting for the owner is not a failure");
+  assert.notEqual(AWAITING_OWNER, SERVER_ERROR_PERSISTENT);
+  assert.notEqual(SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, "review and retry are different states");
 });
 
 test("transport and device failures are not reported as a server problem", () => {

@@ -20,6 +20,32 @@ export const SCHEMA_OUT_OF_DATE = "schema_out_of_date";
  */
 export const SERVER_OP_ERROR = "server_error";
 
+/**
+ * A queued operation the server has accepted and is holding for the owner's decision (an
+ * `adjustment.request`, or a credit sale over the limit). Nothing is wrong with it and nothing is
+ * lost: the next pass re-reads the verdict. The row says so explicitly, because an empty detail
+ * column made a waiting adjustment look like a sale that had silently failed to leave the device.
+ */
+export const AWAITING_OWNER = "awaiting_owner";
+
+/**
+ * The verdict after too many `server_error` retries on the SAME operation.
+ *
+ * `server_error` means the server rolled the operation back — nothing was applied — so the client
+ * keeps it queued and holds everything behind it to preserve order. That is right for a blip, but a
+ * defect that always fails on one operation turns the hold into a permanent stall: every later
+ * sale, purchase and repayment waits behind it for ever, with only a 60-second retry to show for it.
+ * Past this many attempts the operation alone is moved to `conflict` (visible under "Needs review",
+ * still stored, never deleted) and the work behind it is released in its original order.
+ */
+export const SERVER_ERROR_ATTEMPT_LIMIT = 8;
+export const SERVER_ERROR_PERSISTENT = "server_error_unresolved";
+
+/** Whether a `server_error` seen this many times should stop holding the queue behind it. */
+export function escalateServerError(attempts: number): boolean {
+  return attempts >= SERVER_ERROR_ATTEMPT_LIMIT;
+}
+
 /** The `message` stored on outbox rows that will be retried after this failure. */
 export function failureMessage(status: number, body: unknown): string {
   const b = body as { error?: unknown; migration?: unknown } | null;
