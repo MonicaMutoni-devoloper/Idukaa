@@ -12,7 +12,7 @@
 // notified through BroadcastChannel and drop their read cache.
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff.ts";
-import { SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure.ts";
+import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure.ts";
 import type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot } from "./local";
 
 export type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot };
@@ -497,7 +497,9 @@ export async function applyResults(results: { opId: string; status: string; mess
         } catch { /* malformed legacy payload must not block the verdict */ }
       }
       row.status = (r.status === "applied" || r.status === "duplicate" ? "synced" : r.status) as OutboxStatus;
-      row.message = r.message ?? null;
+      // A held operation says WHY it is held: an empty detail made "waiting for the owner" look
+      // identical to a record that had failed to leave this device.
+      row.message = r.status === "pending_approval" ? r.message ?? AWAITING_OWNER : r.message ?? null;
       row.deltas = "{}";
       row.synced_at = new Date().toISOString();
       row.next_attempt_at = row.status === "pending_approval" ? Date.now() + 60_000 : 0;

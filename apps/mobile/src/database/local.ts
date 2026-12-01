@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { Paths } from "expo-file-system";
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff";
-import { SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure";
+import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure";
 
 /**
  * Local persistent store. Every operation is saved here in ONE SQLite transaction (with its optimistic stock delta)
@@ -337,7 +337,10 @@ export async function applyResults(results: { opId: string; status: string; mess
       }
       const st = r.status === "applied" || r.status === "duplicate" ? "synced" : r.status;
       const next = st === "pending_approval" ? Date.now() + 60_000 : 0;
-      await d.runAsync("UPDATE outbox SET status=?, message=?, deltas='{}', synced_at=?, next_attempt_at=? WHERE op_id=?", [st, r.message ?? null, new Date().toISOString(), next, r.opId]);
+      // A held operation says WHY it is held: an empty detail made "waiting for the owner" look
+      // identical to a record that had failed to leave this device.
+      const message = st === "pending_approval" ? r.message ?? AWAITING_OWNER : r.message ?? null;
+      await d.runAsync("UPDATE outbox SET status=?, message=?, deltas='{}', synced_at=?, next_attempt_at=? WHERE op_id=?", [st, message, new Date().toISOString(), next, r.opId]);
     }
   });
 }

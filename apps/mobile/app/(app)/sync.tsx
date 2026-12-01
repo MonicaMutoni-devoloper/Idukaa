@@ -5,7 +5,7 @@ import { listOutbox, storageBackend, type OutboxRow } from "../../src/database/l
 import { useT, type Key } from "../../src/localization";
 import { useSession } from "../../src/services/api";
 import { fullResync, syncNow, useSync } from "../../src/synchronization/engine";
-import { schemaOutOfDate } from "../../src/synchronization/failure";
+import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, schemaOutOfDate } from "../../src/synchronization/failure";
 import { space, type, useTheme } from "../../src/theme/tokens";
 
 const tone = (s: string) => (s === "synced" ? "ok" : s === "conflict" || s === "rejected" ? "danger" : s === "pending_approval" ? "info" : "warn") as "ok" | "danger" | "info" | "warn";
@@ -46,6 +46,12 @@ export default function SyncScreen() {
               : code === "unavailable" ? "sync.errUnavailable"
                 : code === "unexpected" ? "sync.errUnexpected"
                   : "sync.errServer";
+  // Two verdicts store a stable code instead of a server string. Naming them is what separates
+  // "the owner has to approve this" from "this record never left the device".
+  const detail = (m: string | null): string | null =>
+    m === AWAITING_OWNER ? t("sync.awaitingOwner")
+      : m === SERVER_ERROR_PERSISTENT ? t("sync.serverErrorKept")
+        : m;
   const retryIn = retryAt ? Math.max(0, Math.ceil((retryAt - clock) / 1000)) : 0;
   const retry = async () => {
     setNote(null);
@@ -58,6 +64,10 @@ export default function SyncScreen() {
     <Screen title={t("nav.sync")} subtitle={t("sync.subtitle")}
       actions={<Button testID="sync-now" label={running ? t("common.loading") : t("sync.now")} disabled={!online || running} onPress={() => void retry()} />}>
       {authRequired ? <Banner tone="danger" title={t("sync.failed")} text={t("sync.authRequired")} /> : null}
+      {/* An adjustment or an over-limit credit sale is on the server and waiting for the owner.
+          Saying so (and where it is decided) is the difference between "my work never left" and
+          "my work is waiting on someone else". */}
+      {awaitingApproval > 0 ? <Banner tone="warn" title={t("sync.awaitingApproval")} text={t("sync.awaitingOwnerHelp")} /> : null}
       {note ? (
         <Banner tone={note === "ok" ? "ok" : "warn"} text={note === "ok" ? t("sync.retryOk") : t("sync.retryFailed")} />
       ) : null}
@@ -108,7 +118,7 @@ export default function SyncScreen() {
           { key: "attempts", title: t("sync.attempts"), align: "right", width: 0.8, render: (r) => <Text style={{ color: c.muted, fontSize: 12 }}>{r.attempts}</Text> },
           { key: "message", title: t("sync.message"), width: 2, render: (r) => {
             const rowStale = schemaOutOfDate(r.message);
-            return <Text style={{ color: r.message ? c.danger : c.muted, fontSize: 12 }}>{rowStale ? t("sync.schemaOutOfDateShort") : r.message ?? "—"}</Text>;
+            return <Text style={{ color: r.message && !rowStale && r.status !== "pending_approval" ? c.danger : c.muted, fontSize: 12 }}>{rowStale ? t("sync.schemaOutOfDateShort") : detail(r.message) ?? "—"}</Text>;
           } },
         ]} empty={<Empty icon="sync" title={t("sync.emptyQueue")} description={t("sync.emptyQueueDesc")} />} />
       </View>
