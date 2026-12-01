@@ -91,8 +91,17 @@ export class SyncService {
       if (sh?.status === "suspended") return raws.map((raw) => ({ opId: String((raw as any)?.opId ?? ""), status: "rejected" as const, message: "shop_suspended" }));
     }
     const out: OpResult[] = [];
+    // Something actually happened in this push. A replay of an operation the server is still
+    // holding is NOT a change: the client re-reads it on every pass (as often as once a minute for
+    // a waiting adjustment), and treating each replay as news woke every device in the shop once a
+    // minute per waiting operation, for ever, without anything having changed.
+    let changed = false;
     for (const raw of raws) { // sequential: preserves client order
-      try { out.push(await this.pushOne(user, raw)); }
+      try {
+        const pushed = await this.pushOne(user, raw);
+        out.push(pushed.result);
+        if (pushed.result.status === "applied" || (pushed.fresh && pushed.result.status === "pending_approval")) changed = true;
+      }
       catch (e) {
         out.push(this.unexpected(String((raw as { opId?: unknown } | null)?.opId ?? ""), raw, e));
         break; // keep ordering: later operations wait for a pass that can get past this one
@@ -102,18 +111,20 @@ export class SyncService {
     // pending_approval result is a visible change too (the owner's approvals desk must wake up),
     // even though no stock or money moved yet. Clients answer with their normal pull, so nobody
     // is told what the change was before they may see it.
-    if (out.some((r) => r.status === "applied" || r.status === "pending_approval")) {
+    if (changed) {
       emitShopChange(user.shopId, raws.map((raw) => String((raw as { type?: unknown })?.type ?? "")));
     }
     return out;
   }
 
-  private async pushOne(user: AuthUser, raw: unknown): Promise<OpResult> {
+  /** `fresh` means this call created the operation and ran it; a replay of an existing row returns
+   *  the stored verdict with `fresh: false`, so callers can tell news from a reminder. */
+  private async pushOne(user: AuthUser, raw: unknown): Promise<{ result: OpResult; fresh: boolean }> {
     const opId = String((raw as any)?.opId ?? "");
     const parsed = Operation.safeParse(SyncService.normalize(raw));
-    if (!parsed.success) return { opId, status: "rejected", message: `invalid_operation: ${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}` };
+    if (!parsed.success) return { result: { opId, status: "rejected", message: `invalid_operation: ${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}` }, fresh: false };
     const op = parsed.data;
-    if (!user.shopId || !canRunOp(user.role, op.type)) return { opId, status: "rejected", message: "role_not_allowed" };
+    if (!user.shopId || !canRunOp(user.role, op.type)) return { result: { opId, status: "rejected", message: "role_not_allowed" }, fresh: false };
     const shopId = user.shopId;
 
     return this.db.tx(async (c) => {
@@ -122,7 +133,7 @@ export class SyncService {
         [op.opId, shopId, user.id, op.deviceId, op.type, JSON.stringify(op.payload), op.createdAt]);
       if (!ins.rowCount) { // idempotent replay: return the ORIGINAL outcome
         const { rows: [ex] } = await c.query("SELECT shop_id,status,message FROM operations WHERE op_id=$1", [op.opId]);
-        if (ex.shop_id !== shopId) return { opId, status: "rejected", message: "op_id_in_use" } as OpResult;
+        if (ex.shop_id !== shopId) return { result: { opId, status: "rejected", message: "op_id_in_use" } as OpResult, fresh: false };
         // A replay is still the client's first confirmed answer: it carries the authoritative figure.
         const replayStock = await this.stockFor(c, shopId, op.payload);
         // A credit sale waiting for the owner can be approved between two sync passes. The client
@@ -132,14 +143,14 @@ export class SyncService {
           const { rows: [sale] } = await c.query("SELECT status FROM sales WHERE shop_id=$1 AND op_id=$2", [shopId, op.opId]);
           if (sale?.status === "posted") {
             await c.query("UPDATE operations SET status='applied', message='approved_after_review' WHERE op_id=$1", [op.opId]);
-            return { opId, status: "duplicate", message: "approved_after_review", stock: replayStock } as OpResult;
+            return { result: { opId, status: "duplicate", message: "approved_after_review", stock: replayStock } as OpResult, fresh: false };
           }
           if (sale?.status === "rejected") {
             await c.query("UPDATE operations SET status='rejected', message='credit_rejected' WHERE op_id=$1", [op.opId]);
-            return { opId, status: "rejected", message: "credit_rejected" } as OpResult;
+            return { result: { opId, status: "rejected", message: "credit_rejected" } as OpResult, fresh: false };
           }
         }
-        return { opId, status: ex.status === "applied" ? "duplicate" : ex.status, message: ex.message ?? undefined, stock: replayStock } as OpResult;
+        return { result: { opId, status: ex.status === "applied" ? "duplicate" : ex.status, message: ex.message ?? undefined, stock: replayStock } as OpResult, fresh: false };
       }
       await c.query("SAVEPOINT op");
       let status: OpResult["status"] = "applied"; let message: string | undefined;
@@ -156,7 +167,7 @@ export class SyncService {
       }
       if (status !== "applied") await c.query("UPDATE operations SET status=$2, message=$3 WHERE op_id=$1", [op.opId, status, message ?? null]);
       await audit(c, { shopId, actorId: user.id, action: `op.${op.type}`, entity: "operation", entityId: op.opId, newValue: { status, ...(op.payload as object) }, reason: message });
-      return { opId, status, message, stock };
+      return { result: { opId, status, message, stock }, fresh: true };
     });
   }
 
