@@ -5,7 +5,7 @@ import { listOutbox, storageBackend, type OutboxRow } from "../../src/database/l
 import { useT, type Key } from "../../src/localization";
 import { useSession } from "../../src/services/api";
 import { fullResync, syncNow, useSync } from "../../src/synchronization/engine";
-import { AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, schemaOutOfDate } from "../../src/synchronization/failure";
+import { AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, SHOP_ACCESS_DENIED, SHOP_SUSPENDED, SUBSCRIPTION_INACTIVE, schemaOutOfDate } from "../../src/synchronization/failure";
 import { space, type, useTheme } from "../../src/theme/tokens";
 
 const tone = (s: string) => (s === "synced" ? "ok" : s === "conflict" || s === "rejected" ? "danger" : s === "pending_approval" ? "info" : "warn") as "ok" | "danger" | "info" | "warn";
@@ -44,8 +44,12 @@ export default function SyncScreen() {
           : code === "auth" ? "sync.errAuth"
             : code === "rate_limited" ? "sync.errRateLimited"
               : code === "unavailable" ? "sync.errUnavailable"
-                : code === "unexpected" ? "sync.errUnexpected"
-                  : "sync.errServer";
+                // The server answered and refused: say what has to change, never "cannot reach".
+                : code === SUBSCRIPTION_INACTIVE ? "sync.errSubscription"
+                  : code === SHOP_SUSPENDED ? "sync.errShopSuspended"
+                    : code === SHOP_ACCESS_DENIED ? "sync.errNoShopAccess"
+                      : code === "unexpected" ? "sync.errUnexpected"
+                        : "sync.errServer";
   // Some verdicts store a stable code instead of a server string. Naming them is what separates
   // "the owner has to approve this" from "this record never left the device" from "the server
   // never confirmed whether it was saved" — three states that demand different actions.
@@ -53,7 +57,10 @@ export default function SyncScreen() {
     m === AWAITING_OWNER ? t("sync.awaitingOwner")
       : m === SERVER_ERROR_PERSISTENT ? t("sync.serverErrorKept")
         : m === COMMIT_UNCERTAIN ? t("sync.commitUncertain")
-          : m;
+          : m === SUBSCRIPTION_INACTIVE ? t("sync.rowSubscription")
+            : m === SHOP_SUSPENDED ? t("sync.rowShopSuspended")
+              : m === SHOP_ACCESS_DENIED ? t("sync.rowNoShopAccess")
+                : m;
   const retryIn = retryAt ? Math.max(0, Math.ceil((retryAt - clock) / 1000)) : 0;
   const retry = async () => {
     setNote(null);

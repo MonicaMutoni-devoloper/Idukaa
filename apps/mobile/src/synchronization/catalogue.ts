@@ -12,6 +12,8 @@
  * the pull is idempotent (rows are upserted by id) and the outbox is never touched, so unsynced work
  * survives. Kept free of React Native and database imports so the rule can be tested on plain Node.
  */
+import type { RefusalCode } from "./failure";
+
 export interface CatalogueState {
   /** Products currently stored on this device. */
   productCount: number;
@@ -39,7 +41,9 @@ export function needsFullRepull(state: CatalogueState): boolean {
  * which is why a fixable problem looked like a server that had been down for days.
  */
 export type SyncFailureCode =
-  | "network" | "timeout" | "storage" | "auth" | "rate_limited" | "unavailable" | "unexpected" | `server_${number}`;
+  | "network" | "timeout" | "storage" | "auth" | "rate_limited" | "unavailable" | "unexpected"
+  // A named shop-state refusal: the server answered, and said why it will not accept work.
+  | RefusalCode | `server_${number}`;
 
 export function syncFailureCode(error: unknown, apiStatus?: number): SyncFailureCode {
   if (apiStatus !== undefined) {

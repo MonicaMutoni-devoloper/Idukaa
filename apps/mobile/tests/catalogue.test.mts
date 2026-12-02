@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { needsFullRepull, syncFailureCode } from "../src/synchronization/catalogue.ts";
+import { SHOP_ACCESS_DENIED, SHOP_SUSPENDED, SUBSCRIPTION_INACTIVE, refusalCode } from "../src/synchronization/failure.ts";
 
 test("a cursor that answers 'nothing new' while the device holds no products forces a re-pull", () => {
   assert.equal(needsFullRepull({ productCount: 0, hasCheckpoint: true, productChanges: 0 }), true);
@@ -37,6 +38,20 @@ test("failures keep a stable, translatable code instead of leaking an HTTP statu
   assert.equal(syncFailureCode(new Error("boom"), 502), "unavailable");
   assert.equal(syncFailureCode(new Error("boom"), 500), "server_500");
   assert.equal(syncFailureCode(new Error("boom")), "unexpected");
+});
+
+/**
+ * A 403 from the guard is the server ANSWERING. Reading it as "temporarily unavailable" sent a shop
+ * whose subscription had not been activated to chase a network problem for days while its work sat
+ * in the outbox. The refusal has to keep its own name so the screen can say what must change.
+ */
+test("a 403 that names a shop-state refusal is reported as that state, not as an outage", () => {
+  assert.equal(refusalCode({ statusCode: 403, message: SUBSCRIPTION_INACTIVE, error: "Forbidden" }), SUBSCRIPTION_INACTIVE);
+  assert.equal(refusalCode({ error: SHOP_SUSPENDED }), SHOP_SUSPENDED);
+  assert.equal(refusalCode({ code: SHOP_ACCESS_DENIED }), SHOP_ACCESS_DENIED);
+  assert.equal(refusalCode({ message: "Forbidden" }), null, "an unnamed 403 stays a generic refusal");
+  assert.equal(refusalCode(null), null);
+  assert.equal(refusalCode({ message: "role_not_allowed" }), null, "sync routes are not role-gated per operation");
 });
 
 test("a failed local write is reported as a storage problem, never as the server's fault", () => {

@@ -3,7 +3,7 @@ import { AppState } from "react-native";
 import { create } from "zustand";
 import { ApiError, NetworkError, SYNC_TIMEOUT_MS, ensureSession, getDeviceId, request, sessionRejected, useSession } from "../services/api";
 import { applyPull, applyResults, dueOps, kvGet, kvSet, markRetry, outboxCounts, productCount, resetSyncCursor, retryNow } from "../database";
-import { failureMessage } from "./failure";
+import { failureMessage, refusalCode } from "./failure";
 import { needsFullRepull, syncFailureCode } from "./catalogue";
 import { nextStreak, retryDelay, type PassOutcome } from "./backoff";
 import { startRealtime } from "./realtime";
@@ -70,8 +70,17 @@ type Queued = { op_id: string; created_at: string; type: string; payload: string
  * The cause recorded for the screen. A 401 only means "sign in again" when the server actually
  * rejected the refresh credential; if getting one failed for a transport reason, the session is
  * fine and telling the user to sign in would be a dead end.
+ *
+ * A 403 is an ANSWER, not an outage. When it names a shop-state refusal (unpaid subscription,
+ * suspended shop, revoked membership) the code is recorded as that refusal, so the screen can say
+ * what has to change. Reporting it as "temporarily unavailable" sent the user to chase a network
+ * problem that did not exist while the queue could never move.
  */
 function failureCodeOf(e: unknown) {
+  if (e instanceof ApiError) {
+    const refusal = refusalCode(e.body);
+    if (refusal) return refusal;
+  }
   const code = syncFailureCode(e, e instanceof ApiError ? e.status : undefined);
   return code === "auth" && !sessionRejected() ? "unavailable" : code;
 }

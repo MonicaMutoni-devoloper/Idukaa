@@ -29,6 +29,16 @@ test("every other failure keeps the existing server_<status> code", () => {
   assert.equal(failureMessage(409, null), "server_409");
 });
 
+test("a 403 that names why it refused keeps that reason instead of a bare server_403", () => {
+  // Exactly the body Nest produces for ForbiddenException("subscription_inactive").
+  assert.equal(failureMessage(403, { statusCode: 403, message: "subscription_inactive", error: "Forbidden" }), "subscription_inactive");
+  assert.equal(failureMessage(403, { message: "shop_suspended" }), "shop_suspended");
+  assert.equal(failureMessage(403, { error: "shop_access_denied" }), "shop_access_denied");
+  // An unrelated forbidden answer must not be dressed up as one of the known states.
+  assert.equal(failureMessage(403, { message: "Forbidden" }), "server_403");
+  assert.equal(failureMessage(403, null), "server_403");
+});
+
 test("ordinary retry messages are not mistaken for schema drift", () => {
   for (const m of [null, undefined, "", "network", "server_503", "rejected: not enough stock", "conflict"]) {
     assert.equal(schemaOutOfDate(m), null, `message ${JSON.stringify(m)} must not read as schema drift`);

@@ -57,6 +57,32 @@ export const SERVER_ERROR_PERSISTENT = "server_error_unresolved";
  */
 export const COMMIT_UNCERTAIN = "commit_uncertain";
 
+/**
+ * The server answered — and refused — because of the state of the SHOP, not because anything is
+ * wrong with the network, the server, or the record.
+ *
+ * A 403 from the API guard (subscription unpaid, shop suspended, membership revoked) was reported by
+ * the sync engine as "server temporarily unavailable", so the screen claimed the server could not be
+ * reached while it was in fact answering every request. The user then retried for days against a
+ * state that only an owner or an administrator can change, and the queue could never drain. The
+ * refusal is now named, with the remedy, and the queued work stays untouched until it is fixed.
+ */
+export const SUBSCRIPTION_INACTIVE = "subscription_inactive";
+export const SHOP_SUSPENDED = "shop_suspended";
+export const SHOP_ACCESS_DENIED = "shop_access_denied";
+export type RefusalCode = typeof SUBSCRIPTION_INACTIVE | typeof SHOP_SUSPENDED | typeof SHOP_ACCESS_DENIED;
+const REFUSALS = new Set<string>([SUBSCRIPTION_INACTIVE, SHOP_SUSPENDED, SHOP_ACCESS_DENIED]);
+
+/** The refusal a 403 body names, or null when it is some other forbidden answer. */
+export function refusalCode(body: unknown): RefusalCode | null {
+  // Nest puts a thrown string in `message`; a custom object response may name it in `error` or `code`.
+  const b = body as { error?: unknown; message?: unknown; code?: unknown } | null | undefined;
+  for (const v of [b?.message, b?.error, b?.code]) {
+    if (typeof v === "string" && REFUSALS.has(v)) return v as RefusalCode;
+  }
+  return null;
+}
+
 /** Whether a `server_error` seen this many times should stop holding the queue behind it. */
 export function escalateServerError(attempts: number): boolean {
   return attempts >= SERVER_ERROR_ATTEMPT_LIMIT;
@@ -64,6 +90,12 @@ export function escalateServerError(attempts: number): boolean {
 
 /** The `message` stored on outbox rows that will be retried after this failure. */
 export function failureMessage(status: number, body: unknown): string {
+  // A refusal that names its cause is stored as that cause, so the row says why it is held instead
+  // of a bare `server_403` that reads like a broken server.
+  if (status === 403) {
+    const refusal = refusalCode(body);
+    if (refusal) return refusal;
+  }
   const b = body as { error?: unknown; migration?: unknown } | null;
   if (status === 503 && b?.error === SCHEMA_OUT_OF_DATE) {
     const file = typeof b.migration === "string" ? b.migration.trim() : "";
