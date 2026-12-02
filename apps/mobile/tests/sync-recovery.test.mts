@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import { RETRY_BASE_MS, RETRY_MAX_MS, nextStreak, retryDelay } from "../src/synchronization/backoff.ts";
 import { syncFailureCode } from "../src/synchronization/catalogue.ts";
 import {
-  AWAITING_OWNER, SERVER_ERROR_ATTEMPT_LIMIT, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError,
+  AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_ATTEMPT_LIMIT, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR,
+  escalateServerError,
 } from "../src/synchronization/failure.ts";
 
 const mid = () => 0.5; // 0.8 + 0.5 * 0.4 = 1.0, so the base schedule is exact
@@ -74,6 +75,12 @@ test("a held record and an escalated one each say what happened", () => {
   assert.notEqual(AWAITING_OWNER, SERVER_OP_ERROR, "waiting for the owner is not a failure");
   assert.notEqual(AWAITING_OWNER, SERVER_ERROR_PERSISTENT);
   assert.notEqual(SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, "review and retry are different states");
+});
+
+test("an unconfirmed commit is neither a rollback nor a permanent failure", () => {
+  assert.notEqual(COMMIT_UNCERTAIN, SERVER_OP_ERROR, "a lost commit ack is not a proven rollback to count and escalate");
+  assert.notEqual(COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, "it must never be filed under review");
+  assert.notEqual(COMMIT_UNCERTAIN, AWAITING_OWNER, "nobody approved it and nobody refused it");
 });
 
 test("transport and device failures are not reported as a server problem", () => {

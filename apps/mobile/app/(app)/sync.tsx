@@ -5,7 +5,7 @@ import { listOutbox, storageBackend, type OutboxRow } from "../../src/database/l
 import { useT, type Key } from "../../src/localization";
 import { useSession } from "../../src/services/api";
 import { fullResync, syncNow, useSync } from "../../src/synchronization/engine";
-import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, schemaOutOfDate } from "../../src/synchronization/failure";
+import { AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, schemaOutOfDate } from "../../src/synchronization/failure";
 import { space, type, useTheme } from "../../src/theme/tokens";
 
 const tone = (s: string) => (s === "synced" ? "ok" : s === "conflict" || s === "rejected" ? "danger" : s === "pending_approval" ? "info" : "warn") as "ok" | "danger" | "info" | "warn";
@@ -46,12 +46,14 @@ export default function SyncScreen() {
               : code === "unavailable" ? "sync.errUnavailable"
                 : code === "unexpected" ? "sync.errUnexpected"
                   : "sync.errServer";
-  // Two verdicts store a stable code instead of a server string. Naming them is what separates
-  // "the owner has to approve this" from "this record never left the device".
+  // Some verdicts store a stable code instead of a server string. Naming them is what separates
+  // "the owner has to approve this" from "this record never left the device" from "the server
+  // never confirmed whether it was saved" — three states that demand different actions.
   const detail = (m: string | null): string | null =>
     m === AWAITING_OWNER ? t("sync.awaitingOwner")
       : m === SERVER_ERROR_PERSISTENT ? t("sync.serverErrorKept")
-        : m;
+        : m === COMMIT_UNCERTAIN ? t("sync.commitUncertain")
+          : m;
   const retryIn = retryAt ? Math.max(0, Math.ceil((retryAt - clock) / 1000)) : 0;
   const retry = async () => {
     setNote(null);
@@ -118,7 +120,10 @@ export default function SyncScreen() {
           { key: "attempts", title: t("sync.attempts"), align: "right", width: 0.8, render: (r) => <Text style={{ color: c.muted, fontSize: 12 }}>{r.attempts}</Text> },
           { key: "message", title: t("sync.message"), width: 2, render: (r) => {
             const rowStale = schemaOutOfDate(r.message);
-            return <Text style={{ color: r.message && !rowStale && r.status !== "pending_approval" ? c.danger : c.muted, fontSize: 12 }}>{rowStale ? t("sync.schemaOutOfDateShort") : detail(r.message) ?? "—"}</Text>;
+            // An unconfirmed save is not a failure the user caused: it is retried, so it reads as
+            // information rather than an error.
+            const unresolved = r.message === COMMIT_UNCERTAIN;
+            return <Text style={{ color: r.message && !rowStale && !unresolved && r.status !== "pending_approval" ? c.danger : c.muted, fontSize: 12 }}>{rowStale ? t("sync.schemaOutOfDateShort") : detail(r.message) ?? "—"}</Text>;
           } },
         ]} empty={<Empty icon="sync" title={t("sync.emptyQueue")} description={t("sync.emptyQueueDesc")} />} />
       </View>

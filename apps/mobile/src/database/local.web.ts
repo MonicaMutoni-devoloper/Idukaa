@@ -12,7 +12,7 @@
 // notified through BroadcastChannel and drop their read cache.
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff.ts";
-import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure.ts";
+import { AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure.ts";
 import type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot } from "./local";
 
 export type { LocalProduct, LocalRecord, OutboxRow, OutboxStatus, StorageBackend, StorageUsageEntry, StorageUsageSnapshot };
@@ -434,6 +434,23 @@ export async function applyResults(results: { opId: string; status: string; mess
   await mutate((s) => {
     for (const r of results) {
       const row = s.outbox.find((x) => x.op_id === r.opId); if (!row) continue;
+      // The commit acknowledgement was lost: the server may or may not have applied this operation.
+      // Nothing is known, so nothing is settled — the optimistic figure stays, the row stays queued,
+      // and everything behind it is held to the same retry time so order survives. Unlike
+      // `server_error` no attempt is counted and nothing is ever escalated: the idempotent replay
+      // decides on a later pass.
+      if (r.status === "conflict" && r.message === COMMIT_UNCERTAIN) {
+        const at = Date.now() + retryDelay(1);
+        row.status = "retry";
+        row.message = COMMIT_UNCERTAIN;
+        row.next_attempt_at = at;
+        for (const h of s.outbox) {
+          if (h.seq <= row.seq || (h.status !== "pending" && h.status !== "retry")) continue;
+          h.status = "retry";
+          h.next_attempt_at = at;
+        }
+        continue;
+      }
       // The server failed on this operation (not a business rule): nothing was applied, so the
       // optimistic figure stays and the operation AND everything queued behind it are held for a
       // later retry. Work is never turned into a conflict just because the server had a bad moment.

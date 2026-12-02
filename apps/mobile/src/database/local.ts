@@ -2,7 +2,7 @@ import * as SQLite from "expo-sqlite";
 import { Paths } from "expo-file-system";
 import { lineAmount } from "@sms/shared";
 import { retryDelay } from "../synchronization/backoff";
-import { AWAITING_OWNER, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure";
+import { AWAITING_OWNER, COMMIT_UNCERTAIN, SERVER_ERROR_PERSISTENT, SERVER_OP_ERROR, escalateServerError } from "../synchronization/failure";
 
 /**
  * Local persistent store. Every operation is saved here in ONE SQLite transaction (with its optimistic stock delta)
@@ -276,6 +276,19 @@ export async function applyResults(results: { opId: string; status: string; mess
   await d.withTransactionAsync(async () => {
     for (const r of results) {
       const row = await d.getFirstAsync<OutboxRow & { type: string; payload: string; seq: number }>("SELECT deltas, type, payload, status, seq, attempts FROM outbox WHERE op_id=?", [r.opId]); if (!row) continue;
+      // The commit acknowledgement was lost: the server may or may not have applied this operation.
+      // Nothing is known, so nothing is settled — the optimistic figure stays (releasing it would
+      // claim a sale the server may have posted), the row stays queued, and everything behind it is
+      // held to the same retry time so order survives. Unlike `server_error` no attempt is counted
+      // and nothing is ever escalated: the idempotent replay decides on a later pass.
+      if (r.status === "conflict" && r.message === COMMIT_UNCERTAIN) {
+        const at = Date.now() + retryDelay(1);
+        await d.runAsync("UPDATE outbox SET status='retry', message=?, next_attempt_at=? WHERE op_id=?", [COMMIT_UNCERTAIN, at, row.op_id]);
+        await d.runAsync(
+          "UPDATE outbox SET next_attempt_at=?, status=CASE WHEN status='pending' THEN 'retry' ELSE status END WHERE seq>? AND status IN ('pending','retry')",
+          [at, row.seq]);
+        continue;
+      }
       // The server failed on this operation (not a business rule): nothing was applied, so the
       // optimistic figure stays and the operation AND everything queued behind it are held for a
       // later retry. Work is never turned into a conflict just because the server had a bad moment.

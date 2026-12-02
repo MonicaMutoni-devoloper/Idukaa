@@ -87,6 +87,7 @@ export const en = {
   "sync.awaitingOwner": "Waiting for the owner's approval",
   "sync.awaitingOwnerHelp": "These entries reached the server. A stock adjustment or a credit sale over the limit is decided by the owner in Approvals before any stock changes. Nothing is lost while it waits.",
   "sync.serverErrorKept": "The server failed repeatedly on this entry. It is kept here for review instead of blocking later work.",
+  "sync.commitUncertain": "The connection ended before the server confirmed this entry. It may already be saved, so it stays queued and is checked again; nothing after it is sent until that is settled.",
   "sync.opType": "Operation", "sync.savedAt": "Saved", "sync.message": "Details",
   "sync.emptyQueue": "No queued operations", "sync.emptyQueueDesc": "Sales and other records appear here until the server confirms them.",
   "sync.howItWorks": "How syncing works",

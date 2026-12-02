@@ -41,6 +41,22 @@ export const AWAITING_OWNER = "awaiting_owner";
 export const SERVER_ERROR_ATTEMPT_LIMIT = 8;
 export const SERVER_ERROR_PERSISTENT = "server_error_unresolved";
 
+/**
+ * The server sent `COMMIT` but never got the acknowledgement back (connection dropped by a proxy or
+ * an instance restart). The write MAY be durable: PostgreSQL applies a transaction when it receives
+ * COMMIT, so a lost reply proves nothing either way.
+ *
+ * This is deliberately NOT `server_error`. `server_error` is a proven rollback: nothing was applied,
+ * so the client may retry it, count the attempts, and eventually escalate it to release the queue
+ * behind it. On an unknown outcome every one of those is wrong. Releasing the optimistic figure can
+ * settle a sale whose stock and debt the server did apply; releasing the operations behind it can
+ * apply them out of order — a repayment before the sale that created the debt, stock leaving twice.
+ * So the row is held, its pending figure is kept, everything behind it stays held, and no attempt
+ * is counted: only the idempotent replay decides (a `duplicate` if it committed, a normal apply if
+ * not). It must never escalate, however long the server takes to say so.
+ */
+export const COMMIT_UNCERTAIN = "commit_uncertain";
+
 /** Whether a `server_error` seen this many times should stop holding the queue behind it. */
 export function escalateServerError(attempts: number): boolean {
   return attempts >= SERVER_ERROR_ATTEMPT_LIMIT;

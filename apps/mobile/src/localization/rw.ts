@@ -88,6 +88,7 @@ export const rw: Record<Key, string> = {
   "sync.awaitingOwner": "Bitegereje kwemezwa na nyir'iduka",
   "sync.awaitingOwnerHelp": "Ibi byageze kuri seriveri. Ihinduka ry'ububiko cyangwa igurisha ry'inguzanyo rirenze umubare wemewe bifatwa icyemezo n'umunyamiduka mu Cyemezo mbere y'uko ububiko buhinduka. Nta cyatakaye mu gihe bitegereje.",
   "sync.serverErrorKept": "Seriveri yanze inshuro nyinshi iki gikorwa. Gisigaye aha kugenzurwa aho guhagarika ibindi bikorwa.",
+  "sync.commitUncertain": "Ihuza ryahagaritse mbere y'uko seriveri yemeza iki gikorwa. Gishobora kuba cyarabitswe, ni yo mpamvu gikomeza gutegereza kandi kizongera kugenzurwa; nta kindi koherezwa mbere y'uko ibi byemezwa.",
   "storage.blockedTitle": "Nta kintu gishobora kubikwa muri uyu mushakisha",
   "storage.blockedText": "Idukaa ibika ibicuruzwa bitarahujwe kuri iki gikoresho, ariko uyu mushakisha urahakana ububiko bwo mu rukarakara (incognito, cyangwa amakuru y'urubuga atemewe). Emerera cookies n'amakuru y'urubuga kuri iyi aderesi, cyangwa ukoreshe Chrome, Edge, Firefox cyangwa Safari, mbere yo kwandika igurisha.",
   "sync.opType": "Igikorwa", "sync.savedAt": "Byabitswe", "sync.message": "Amakuru",

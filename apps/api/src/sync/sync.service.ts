@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
 import { Operation, currentAverageCost, lineAmount, normalizeRwandaPhone, priceBelowCost, toBaseQty, type Movement, type OperationT, type OpResult } from "@sms/shared";
-import { Db } from "../db/db.service";
+import { Db, isCommitUncertain } from "../db/db.service";
 import { audit } from "../audits/audit";
 import { canRunOp } from "./op-permissions";
 import { AlertConflictError, AlertsService } from "../alerts/alerts.service";
@@ -83,6 +83,30 @@ export class SyncService {
     return { opId, status: "conflict", message: "server_error" };
   }
 
+  /**
+   * A lost `COMMIT` acknowledgement is the one failure that says nothing about the write: the
+   * operation may be durable even though the server never heard its own success. It is therefore
+   * reported as `conflict` with the message `commit_uncertain` instead of the generic
+   * `server_error` (which means "proven rollback, nothing applied").
+   *
+   * The client treats the two differently on purpose: `server_error` is retried and, after a bounded
+   * number of attempts, escalated so the queue behind it keeps moving; `commit_uncertain` is held
+   * without counting attempts and releases nothing behind it, because releasing would let dependent
+   * work (a repayment before its sale, a sale after the delivery it depends on) be applied against
+   * an outcome nobody knows yet. The idempotent replay decides the truth on a later pass: the same
+   * `op_id` returns `duplicate` if it committed, or is applied normally if it did not.
+   */
+  private commitUncertain(opId: string, raw: unknown, e: unknown): OpResult {
+    console.error(JSON.stringify({
+      t: new Date().toISOString(),
+      evt: "sync.op.commit_uncertain",
+      opId,
+      type: (raw as { type?: unknown } | null)?.type,
+      error: ((e as { original?: { message?: string } } | null)?.original?.message ?? (e as { message?: string } | null)?.message)?.slice(0, 300),
+    }));
+    return { opId, status: "conflict", message: "commit_uncertain" };
+  }
+
   async push(user: AuthUser, device: string, raws: unknown[]): Promise<OpResult[]> {
     // A suspended shop cannot write anything: the whole batch is refused with the reason, and the
     // client keeps its queued work visible instead of it being silently applied or dropped.
@@ -103,7 +127,12 @@ export class SyncService {
         if (pushed.result.status === "applied" || (pushed.fresh && pushed.result.status === "pending_approval")) changed = true;
       }
       catch (e) {
-        out.push(this.unexpected(String((raw as { opId?: unknown } | null)?.opId ?? ""), raw, e));
+        const opId = String((raw as { opId?: unknown } | null)?.opId ?? "");
+        // Unknown outcome: answer for this operation only, with the verdict that keeps it (and every
+        // operation behind it) held without being counted as a rollback. Nothing after it is answered
+        // or applied here, so ordering survives until the replay settles what really happened.
+        if (isCommitUncertain(e)) { out.push(this.commitUncertain(opId, raw, e)); break; }
+        out.push(this.unexpected(opId, raw, e));
         break; // keep ordering: later operations wait for a pass that can get past this one
       }
     }

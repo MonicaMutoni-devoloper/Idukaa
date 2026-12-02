@@ -16,6 +16,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { COMMIT_UNCERTAIN, SERVER_ERROR_ATTEMPT_LIMIT } from "../src/synchronization/failure.ts";
 
 // Node exposes a real BroadcastChannel, which the adapter would open and which keeps the test
 // process alive for ever. The adapter already treats a missing one as optional.
@@ -202,6 +203,40 @@ test("localStorage that exists but refuses writes is not treated as usable", asy
   assert.equal(status.usable, false);
   assert.equal(status.reason, "localstorage_blocked");
   await assert.rejects(db.initDb(), (e: any) => e?.name === "StorageUnavailableError");
+});
+
+test("a lost commit acknowledgement holds the queue without releasing or escalating anything", async () => {
+  installLocalStorage();
+  removeIndexedDb();
+  const db = await freshDb("commit-uncertain");
+  await db.initDb();
+  await db.kvSet("local.shop", "shop-1");
+  await db.upsertLocalProduct({ id: "p1", code: "P1", name: "Sugar", unit: "kg", sellingPrice: 1_000, lowStockThreshold: 1, initialQty: 0 });
+  await db.enqueue("u1", "op-unc", "sale.create", { saleId: "s1" }, { p1: -1_000 });
+  await db.enqueue("u1", "op-after", "credit.payment.create", { paymentId: "pay1" });
+
+  // The server posted the sale but never got its COMMIT back — far more often than the limit that
+  // escalates a proven rollback. Nothing here may be released, counted or filed under review.
+  for (let i = 0; i < SERVER_ERROR_ATTEMPT_LIMIT + 4; i++) {
+    await db.applyResults([{ opId: "op-unc", status: "conflict", message: COMMIT_UNCERTAIN }]);
+  }
+
+  const rows = await db.listOutbox("u1", "shop-1");
+  const unc = rows.find((r) => r.op_id === "op-unc")!;
+  const after = rows.find((r) => r.op_id === "op-after")!;
+  assert.equal(unc.status, "retry", "still queued: the outcome is unknown, not a refusal");
+  assert.equal(unc.attempts, 0, "no attempt is counted, so it can never escalate");
+  assert.equal(unc.message, COMMIT_UNCERTAIN, "the row says why it is waiting");
+  assert.notEqual(unc.deltas, "{}", "the optimistic figure is kept until the server decides");
+  assert.equal((await db.listProducts())[0]?.pending_delta, -1_000, "stock is neither confirmed nor released");
+  assert.equal(after.next_attempt_at, unc.next_attempt_at, "later work waits at the same moment, in order");
+  assert.ok(unc.next_attempt_at > Date.now(), "the retry is scheduled, not an immediate hot loop");
+  assert.equal((await db.outboxCounts("u1", "shop-1")).issues, 0, "nothing is filed under review");
+
+  // The replay settles it: the server had committed, so the same op_id answers duplicate.
+  await db.applyResults([{ opId: "op-unc", status: "duplicate", stock: { p1: 0 } }]);
+  assert.equal((await db.listOutbox("u1", "shop-1")).find((r) => r.op_id === "op-unc")?.status, "synced");
+  assert.equal((await db.listProducts())[0]?.pending_delta, 0, "released exactly once, on the confirmed verdict");
 });
 
 test("with no local store at all, startup fails loudly instead of pretending to work offline", async () => {
