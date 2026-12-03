@@ -394,6 +394,17 @@ export async function upsertLocalProduct(p: { id: string; code: string; barcode?
   });
 }
 
+/**
+ * Hide (or, after a refused delete, restore) a product in this browser's catalogue. The row and its
+ * history are kept: deletion is soft everywhere, so a queued sale line can still name it.
+ */
+export async function setLocalProductActive(id: string, active: boolean) {
+  await mutate((s) => {
+    const p = s.products.find((x) => x.id === id);
+    if (p) p.active = active ? 1 : 0;
+  });
+}
+
 export async function upsertLocalSupplier(x: { id: string; name: string; phone?: string }) {
   await mutate((s) => {
     const ex = s.suppliers.find((v) => v.id === x.id);
@@ -512,6 +523,16 @@ export async function applyResults(results: { opId: string; status: string; mess
           const cu = p.customerId ? s.customers.find((x) => x.id === p.customerId) : undefined;
           if (cu && credit > 0) cu.balance = Math.max(0, Number(cu.balance ?? 0) - Math.round(credit));
         } catch { /* malformed legacy payload must not block the verdict */ }
+      }
+      // A refused delete never removed the product: put it back in the catalogue once, so it is not
+      // hidden on this device for ever by an operation the server declined.
+      if ((r.status === "rejected" || r.status === "conflict") && row.type === "product.delete"
+        && row.status !== "rejected" && row.status !== "conflict") {
+        try {
+          const p = JSON.parse(row.payload) as { productId?: string };
+          const prod = p.productId ? s.products.find((x) => x.id === p.productId) : undefined;
+          if (prod) prod.active = 1;
+        } catch { /* a malformed legacy payload must not block the verdict */ }
       }
       row.status = (r.status === "applied" || r.status === "duplicate" ? "synced" : r.status) as OutboxStatus;
       // A held operation says WHY it is held: an empty detail made "waiting for the owner" look

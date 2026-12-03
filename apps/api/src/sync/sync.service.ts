@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from "@nestjs/common";
 import type { PoolClient } from "pg";
-import { Operation, currentAverageCost, lineAmount, normalizeRwandaPhone, priceBelowCost, toBaseQty, type Movement, type OperationT, type OpResult } from "@sms/shared";
+import { Operation, currentAverageCost, lineAmount, normalizeRwandaPhone, priceBelowCost, replayLedger, toBaseQty, type Movement, type OperationT, type OpResult } from "@sms/shared";
 import { Db, isCommitUncertain } from "../db/db.service";
 import { audit } from "../audits/audit";
 import { canRunOp } from "./op-permissions";
@@ -269,6 +269,21 @@ export class SyncService {
     }
     return new Map(ids.map((id) => [id, currentAverageCost(by.get(id) ?? [])]));
   }
+  /**
+   * The product's ledger state (quantity, moving-average cost and inventory value) inside the
+   * caller's transaction, after the product row lock. Used by an owner's stock/cost correction so
+   * the movement it posts is the exact difference — never a re-invented balance.
+   */
+  private async ledgerNow(c: PoolClient, shopId: string, productId: string) {
+    const { rows } = await c.query(
+      `SELECT type, qty, unit_cost,
+              to_char(occurred_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at, seq
+         FROM stock_movements WHERE shop_id=$1 AND product_id=$2 ORDER BY seq`, [shopId, productId]);
+    return replayLedger(rows.map((r: any) => ({
+      type: r.type, qty: Number(r.qty), unitCost: r.unit_cost === null ? undefined : Number(r.unit_cost),
+      occurredAt: r.at, seq: Number(r.seq),
+    })));
+  }
   private async mv(c: PoolClient, shopId: string, userId: string, productId: string, type: string, qty: number, unitCost: number | null, src: string, srcId: string, at: string, reason?: string, actedAt?: string) {
     await c.query("INSERT INTO stock_movements(shop_id,product_id,type,qty,unit_cost,source_type,source_id,user_id,reason,occurred_at,acted_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [shopId, productId, type, qty, unitCost, src, srcId, userId, reason ?? null, at, actedAt ?? new Date().toISOString()]);
     await c.query("UPDATE products SET updated_at=now() WHERE id=$1", [productId]); // drives incremental pull
@@ -493,6 +508,78 @@ export class SyncService {
               purchaseUnit: p.purchaseUnit ?? p.unit, sellingUnit: p.sellingUnit ?? p.unit,
               unitsPerPurchase: p.unitsPerPurchase ?? 1, unitsPerSelling: p.unitsPerSelling ?? 1, ...stock } });
         }
+        return;
+      }
+      /**
+       * Remove a product from the catalogue (owner). Soft delete, always: the row stays so every past
+       * sale, purchase and movement still resolves its name, unit and cost. Repeating the operation
+       * is harmless, which is what a retried sync needs.
+       */
+      case "product.delete": {
+        const p = op.payload;
+        const { rows: [ex] } = await c.query("SELECT id, name, code, active FROM products WHERE id=$1 AND shop_id=$2 FOR UPDATE", [p.productId, shopId]);
+        if (!ex) throw new BizError("rejected", "unknown_product");
+        if (ex.active) {
+          // Inventory reports value the active catalogue, so a product may only leave the list once
+          // the ledger holds none of it. Otherwise its stock value would vanish from the books with
+          // no movement explaining it. The owner corrects the figure to 0 first (one screen), then
+          // deletes — or keeps the product and its remaining stock.
+          const state = await this.ledgerNow(c, shopId, p.productId);
+          if (state.onHand !== 0) throw new BizError("rejected", `stock_remaining:${state.onHand}`);
+          await c.query("UPDATE products SET active=false, updated_at=now() WHERE id=$1", [p.productId]);
+          await audit(c, { shopId, actorId: u.id, action: "product.delete", entity: "product", entityId: p.productId,
+            oldValue: { active: true, name: ex.name, code: ex.code }, newValue: { active: false }, reason: p.reason });
+        }
+        return;
+      }
+      /**
+       * Owner correction of the stock figure and/or the cost basis of an existing product.
+       *
+       * The device sends the quantity it displayed (`expectedOnHand`); if another device already
+       * changed the quantity, this is a conflict and the owner re-reads the figure — an absolute
+       * number is never silently applied over work the owner has not seen. The quantity difference
+       * is posted as a `count_correction` movement (the existing loss/correction ledger type) and a
+       * cost change is a value-only `revaluation` row, so both stay auditable and neither invents
+       * a purchase or a sale.
+       */
+      case "product.correct": {
+        const p = op.payload;
+        // Same advisory lock as product.upsert: a correction and an edit of the same product can
+        // never interleave, and the ledger read below is the state the movement is computed from.
+        await c.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext('product.upsert'))", [p.productId]);
+        const { rows: [ex] } = await c.query("SELECT id, name, code, active FROM products WHERE id=$1 AND shop_id=$2 FOR UPDATE", [p.productId, shopId]);
+        if (!ex) throw new BizError("rejected", "unknown_product");
+        if (!ex.active) throw new BizError("rejected", "product_deleted");
+        const before = await this.ledgerNow(c, shopId, p.productId);
+        if (p.expectedOnHand !== undefined && p.expectedOnHand !== before.onHand) {
+          throw new BizError("conflict", `stock_changed_since_seen:${before.onHand}`);
+        }
+        let onHand = before.onHand;
+        if (p.qty !== undefined && p.qty !== onHand) {
+          const diff = p.qty - onHand;
+          await this.mv(c, shopId, u.id, p.productId, "count_correction", diff, before.avgCost, "product", p.productId, op.createdAt, p.reason, op.createdAt);
+          onHand = p.qty;
+        }
+        let revalued: number | null = null;
+        if (p.unitCost !== undefined && onHand > 0) {
+          // Re-read: a quantity correction just relieved or added value at the average cost.
+          const after = await this.ledgerNow(c, shopId, p.productId);
+          const target = lineAmount(onHand, p.unitCost);
+          const delta = target - after.value;
+          if (delta !== 0) {
+            await c.query(
+              `INSERT INTO stock_movements(shop_id,product_id,type,qty,unit_cost,source_type,source_id,user_id,reason,occurred_at,acted_at)
+               VALUES ($1,$2,'revaluation',0,$3,'product',$4,$5,$6,$7,$8)`,
+              [shopId, p.productId, delta, p.productId, u.id, p.reason, op.createdAt, op.createdAt]);
+            await c.query("UPDATE products SET updated_at=now() WHERE id=$1", [p.productId]);
+            await audit(c, { shopId, actorId: u.id, action: "product.revalue", entity: "product", entityId: p.productId,
+              oldValue: { onHand, avgCost: after.avgCost, value: after.value }, newValue: { unitCost: p.unitCost, value: target }, reason: p.reason });
+            revalued = delta;
+          }
+        }
+        await audit(c, { shopId, actorId: u.id, action: "product.correct", entity: "product", entityId: p.productId,
+          oldValue: { onHand: before.onHand, avgCost: before.avgCost, value: before.value },
+          newValue: { onHand, unitCost: p.unitCost ?? null, valueDelta: revalued }, reason: p.reason });
         return;
       }
       /**

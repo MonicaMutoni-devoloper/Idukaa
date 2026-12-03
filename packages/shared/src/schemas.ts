@@ -110,6 +110,33 @@ export const ProductOp = z.object({
     .refine(v => (v.unitsPerPurchase ?? 1) === 1 || !!v.purchaseUnit, { message: "purchase_unit_required" })
     .refine(v => (v.unitsPerSelling ?? 1) === 1 || !!v.sellingUnit, { message: "selling_unit_required" }),
 });
+/**
+ * Remove a product from the catalogue. It is a SOFT delete: the row keeps its id and every sale,
+ * purchase and movement that refers to it, so history and reports stay truthful. The client hides
+ * it everywhere a product can be chosen (sell, stock, price change).
+ */
+export const ProductDeleteOp = z.object({
+  type: z.literal("product.delete"),
+  payload: z.object({ productId: id, reason: z.string().trim().min(3).max(500) }),
+});
+/**
+ * OWNER correction of an existing product's stock figure and/or cost basis.
+ *
+ * The quantity is absolute (`qty`, base units) and the device states the figure it saw
+ * (`expectedOnHand`) so a change made on another device is a conflict instead of being silently
+ * overwritten. `unitCost` is RWF per BASE unit; changing it revalues the stock on hand through a
+ * value-only ledger row. Price is not here: a price change is its own audited operation.
+ */
+export const ProductCorrectOp = z.object({
+  type: z.literal("product.correct"),
+  payload: z.object({
+    productId: id,
+    expectedOnHand: int.optional(),
+    qty: int.optional(),
+    unitCost: int.nonnegative().optional(),
+    reason: z.string().trim().min(3).max(500),
+  }).refine(v => v.qty !== undefined || v.unitCost !== undefined, { message: "nothing_to_correct" }),
+});
 export const SupplierOp = z.object({
   type: z.literal("supplier.upsert"),
   payload: z.object({ supplierId: id, name: z.string().min(1).max(120), phone: z.string().max(30).optional() }),
@@ -227,7 +254,7 @@ export const PriceOp = z.object({
   }),
 });
 
-export const Operation = z.discriminatedUnion("type", [SaleOp, ReturnOp, PriceOp, PurchaseOp, ReceiptOp, ExpenseOp, ExpenseUpdateOp, CountOp, AdjustmentOp, ProductOp, SupplierOp, CustomerOp, CreditPaymentOp, AlertActionOp, CorrectionRequestOp]).and(
+export const Operation = z.discriminatedUnion("type", [SaleOp, ReturnOp, PriceOp, PurchaseOp, ReceiptOp, ExpenseOp, ExpenseUpdateOp, CountOp, AdjustmentOp, ProductOp, ProductDeleteOp, ProductCorrectOp, SupplierOp, CustomerOp, CreditPaymentOp, AlertActionOp, CorrectionRequestOp]).and(
   z.object({ opId: id, deviceId: z.string().min(1).max(64), createdAt: iso }),
 );
 export type OperationT = z.infer<typeof Operation>;

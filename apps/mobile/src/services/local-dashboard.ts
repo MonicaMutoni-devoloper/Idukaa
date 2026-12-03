@@ -119,6 +119,8 @@ interface Adjustment { id: string; at: string; productId: string; qty: number; r
 interface RecordSet {
   sales: Sale[]; expenses: Expense[]; purchases: Purchase[]; adjustments: Adjustment[]; repayments: Repayment[];
   openings: { productId: string; at: string; qty: number; unitCost: number; seq?: number }[];
+  /** Owner stock-figure corrections: the signed difference the ledger replay must include. */
+  stockFixes: { productId: string; at: string; qty: number; seq?: number }[];
 }
 
 const num = (v: unknown, fallback = 0) => {
@@ -139,7 +141,7 @@ export const isFailedSync = (status: string) => status === "rejected" || status 
 
 /** Turns stored records into domain rows. Unknown types are ignored; malformed and failed payloads are skipped. */
 export function parseRecords(records: LocalRecord[]): RecordSet {
-  const out: RecordSet = { sales: [], expenses: [], purchases: [], adjustments: [], repayments: [], openings: [] };
+  const out: RecordSet = { sales: [], expenses: [], purchases: [], adjustments: [], repayments: [], openings: [], stockFixes: [] };
   const expenses = new Map<string, Expense>();
   // Costing follows the order in which the device saved the operations (posting order), not the
   // document date. A stock receipt is often dated at noon while it was entered in the morning; a
@@ -229,6 +231,14 @@ export function parseRecords(records: LocalRecord[]): RecordSet {
         if (p.productId && qty > 0) out.openings.push({ productId: String(p.productId), at: r.created_at, qty, unitCost: num(p.initialUnitCost), seq: order });
         break;
       }
+      case "product.correct": {
+        // The owner set an absolute figure; the device knows how much it had, so the movement is the
+        // difference. Offline only — the server recomputes it against the real ledger.
+        const seen = num(p.expectedOnHand);
+        const qty = p.qty === undefined ? undefined : num(p.qty) - seen;
+        if (p.productId && qty) out.stockFixes.push({ productId: String(p.productId), at, qty, seq: order });
+        break;
+      }
     }
   }
   out.expenses = [...expenses.values()].sort((a, b) => a.at.localeCompare(b.at));
@@ -246,6 +256,7 @@ export function buildLedger(recs: RecordSet): Map<string, Movement[]> {
     m.set(productId, list);
   };
   for (const o of recs.openings) add(o.productId, { type: "opening", qty: o.qty, unitCost: o.unitCost, occurredAt: o.at, seq: o.seq });
+  for (const f of recs.stockFixes) add(f.productId, { type: "count_correction", qty: f.qty, occurredAt: f.at, seq: f.seq });
   for (const p of recs.purchases) {
     if (!p.receiveNow) continue;
     for (const l of p.lines) add(l.productId, { type: "receipt", qty: l.qty, unitCost: l.unitCost, occurredAt: p.receivedAt, seq: p.seq });

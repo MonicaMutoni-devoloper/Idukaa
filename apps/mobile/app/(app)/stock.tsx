@@ -23,7 +23,7 @@ import { useLocalSearchParams } from "expo-router";
 import { costPerBaseUnit, formatQty, formatRwf, lineAmount, parseQty, priceBelowCost, profitPerBaseUnit, toBaseQty } from "@sms/shared";
 import { Badge, Banner, Button, Card, DataTable, Empty, Field, KeyValue, Modal, Screen, Segmented, useWide } from "../../src/components/ui";
 import { DayField } from "../../src/components/date-range-picker";
-import { enqueue, kvGet, listProducts, listSuppliers, upsertLocalProduct, type LocalProduct } from "../../src/database/local";
+import { enqueue, kvGet, listProducts, listSuppliers, setLocalProductActive, upsertLocalProduct, type LocalProduct } from "../../src/database/local";
 import { useT } from "../../src/localization";
 import { request, useSession } from "../../src/services/api";
 import { fullResync, refreshCounts, syncNow, useSync } from "../../src/synchronization/engine";
@@ -64,8 +64,9 @@ export default function Stock() {
   const [policyMissing, setPolicyMissing] = useState(false);
   const [sErr, setSErr] = useState<string | null>(null); const [sBusy, setSBusy] = useState(false);
   const [editing, setEditing] = useState<LocalProduct | null>(null);
-  const [e, setE] = useState({ code: "", barcode: "", name: "", unit: "", price: "", low: "" });
+  const [e, setE] = useState({ code: "", barcode: "", name: "", unit: "", price: "", low: "", qty: "", cost: "" });
   const [eErr, setEErr] = useState<string | null>(null); const [eBusy, setEBusy] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   // The server's average cost is the only trustworthy "current cost" (it is permission-scoped).
   // Keep it beside the open dialog so a user sees the old values before typing new ones.
   const [avgCost, setAvgCost] = useState<{ id: string; value: number | null; loading: boolean } | null>(null);
@@ -218,8 +219,10 @@ export default function Stock() {
   }
 
   function openEdit(p: LocalProduct) {
-    setStocking(null); setEErr(null); setEditing(p);
-    setE({ code: p.code, barcode: p.barcode ?? "", name: p.name, unit: p.unit, price: String(p.selling_price), low: formatQty(p.low_threshold) });
+    setStocking(null); setEErr(null); setConfirmDelete(false); setEditing(p);
+    // The correction fields start empty on purpose: what is sent must be what the owner typed, not
+    // a prefilled copy of a figure that may have changed on another device.
+    setE({ code: p.code, barcode: p.barcode ?? "", name: p.name, unit: p.unit, price: String(p.selling_price), low: formatQty(p.low_threshold), qty: "", cost: "" });
     setAvgCost({ id: p.id, value: null, loading: true });
     request<{ items: { id: string; avgCost?: number | null }[] }>("/reports/inventory")
       .then((r) => {
@@ -271,11 +274,28 @@ export default function Stock() {
     } catch { setSErr(t("common.error")); } finally { setSBusy(false); }
   }
 
-  /** Edits product details only: no ledger movement, so stock and history are untouched. */
+  /**
+   * Edits product details, and — for the owner — the stock figure and cost basis.
+   *
+   * Details alone never touch the ledger. A corrected quantity is posted as the exact difference
+   * (`count_correction`); a corrected cost is a value-only revaluation on the server. Both are
+   * owner-only and both are read back from the server figure, so a stale screen cannot overwrite
+   * another device's change (the device sends the figure it displayed).
+   */
   async function saveEdit() {
     if (!editing || eBusy) return;
     const price = parseRwf(e.price);
     if (!e.code.trim() || !e.name.trim() || price === null) { setEErr(t("stock.addInvalid")); return; }
+    const qtyText = e.qty.trim(); const costText = e.cost.trim();
+    const qtySeen = qtyText ? qtyOrNull(qtyText) : null; const costSeen = costText ? parseRwf(costText) : null;
+    if (qtyText && (qtySeen === null || qtySeen < 0)) { setEErr(t("stock.errCorrectQty")); return; }
+    if (costText && (costSeen === null || costSeen < 0)) { setEErr(t("stock.errCost")); return; }
+    // `null` means "left empty, keep it"; a zero is a real correction.
+    const qty: number | undefined = qtyText ? qtySeen! : undefined;
+    const cost: number | undefined = costText ? costSeen! : undefined;
+    const correcting = user.role === "owner" && (qty !== undefined || cost !== undefined);
+    // Queued work is not in the server's figure yet; correcting against it would race that work.
+    if (correcting && editing.pending_delta !== 0) { setEErr(t("stock.correctPending")); return; }
     setEErr(null); setEBusy(true);
     const payload = {
       productId: editing.id, code: e.code.trim(), barcode: e.barcode.trim() || null, name: e.name.trim(),
@@ -291,7 +311,38 @@ export default function Stock() {
         purchaseUnit: editing.purchase_unit, sellingUnit: editing.selling_unit,
         unitsPerPurchase: editing.units_per_purchase, unitsPerSelling: editing.units_per_selling,
       }));
+      if (correcting) {
+        // The optimistic delta makes the corrected figure show immediately; the server's reply
+        // replaces both the quantity and the released delta with the real ledger value.
+        const delta = qty !== undefined && qty !== editing.on_hand ? { [editing.id]: qty - editing.on_hand } : {};
+        await enqueue(user.id, uuid(), "product.correct", {
+          productId: editing.id, expectedOnHand: editing.on_hand,
+          ...(qty !== undefined ? { qty } : {}), ...(cost !== undefined ? { unitCost: cost } : {}),
+          reason: t("stock.correctReason"),
+        }, delta);
+      }
       setEditing(null); setMsg(t("stock.productSaved"));
+      await refreshCounts(); void syncNow();
+    } catch { setEErr(t("common.error")); } finally { setEBusy(false); }
+  }
+
+  /**
+   * Removes the product from the catalogue. Always a soft delete: every past sale, purchase and
+   * stock movement keeps resolving it, so reports and history stay correct. The product disappears
+   * from Sell and Stock on every device as soon as the change reaches them.
+   */
+  async function deleteProduct() {
+    if (!editing || eBusy) return;
+    if (editing.pending_delta !== 0) { setEErr(t("stock.deletePending")); return; }
+    // The books only drop a product when no units of it remain. Correct the figure to zero first
+    // (the field above does that), or keep the product and its stock.
+    if (editing.on_hand !== 0) { setEErr(t("stock.deleteHasStock")); return; }
+    setEErr(null); setEBusy(true);
+    const id = editing.id;
+    try {
+      await enqueue(user.id, uuid(), "product.delete", { productId: id, reason: t("stock.deleteReason") }, {});
+      await setLocalProductActive(id, false);
+      setEditing(null); setConfirmDelete(false); setMsg(t("stock.productDeleted"));
       await refreshCounts(); void syncNow();
     } catch { setEErr(t("common.error")); } finally { setEBusy(false); }
   }
@@ -625,6 +676,35 @@ export default function Stock() {
             {editing.units_per_purchase !== 1 || editing.units_per_selling !== 1 ? (
               <Banner tone="warn" title={t("stock.unitConfigLockedTitle")}
                 text={t("stock.unitConfigLocked").replace("{purchase}", `${formatQty(toBaseQty(1000, editing.units_per_purchase ?? 1))} ${editing.unit}`).replace("{selling}", String(editing.units_per_selling ?? 1))} />
+            ) : null}
+            {/* Owner only: the figure and cost the books carry. A manager keeps the operational
+                forms (add stock, count) but cannot rewrite what the shop's records say. */}
+            {user.role === "owner" ? (
+              <>
+                <Text style={{ color: c.muted, ...type.caption, textTransform: "uppercase" }}>{t("stock.correctSection")}</Text>
+                <Text style={{ color: c.muted, fontSize: 12, lineHeight: 18 }}>{t("stock.correctHelp")}</Text>
+                <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
+                  <Field containerStyle={{ flexBasis: 150 }} testID="stock-edit-qty" label={`${t("stock.correctQty")} (${editing.unit})`} value={e.qty}
+                    keyboardType="decimal-pad" placeholder={formatQty(eff(editing))}
+                    onChangeText={(x) => { setEErr(null); setE({ ...e, qty: x }); }} hint={`${t("stock.currentStock")}: ${formatQty(eff(editing))} ${editing.unit}`} />
+                  <Field containerStyle={{ flexBasis: 150 }} testID="stock-edit-cost" label={`${t("stock.correctCost")} (${editing.unit})`} value={e.cost}
+                    keyboardType="number-pad" placeholder={editAvgCost === null ? "—" : String(editAvgCost)}
+                    onChangeText={(x) => { setEErr(null); setE({ ...e, cost: x }); }}
+                    hint={costPending ? t("common.loading") : `${t("stock.currentCostLabel")}: ${currentCostText(editAvgCost === null ? null : editAvgCost)}`} />
+                </View>
+                <Card tone="danger" style={{ gap: space.sm, padding: space.md }}>
+                  <Text style={{ color: c.danger, fontWeight: "700", fontSize: 13 }}>{t("stock.deleteTitle")}</Text>
+                  <Text style={{ color: c.muted, fontSize: 12, lineHeight: 18 }}>{t("stock.deleteHelp")}</Text>
+                  {confirmDelete ? (
+                    <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
+                      <Button size="sm" kind="danger" testID="stock-delete-confirm" label={t("stock.deleteConfirm")} loading={eBusy} onPress={() => void deleteProduct()} />
+                      <Button size="sm" kind="quiet" label={t("common.cancel")} disabled={eBusy} onPress={() => setConfirmDelete(false)} />
+                    </View>
+                  ) : (
+                    <Button size="sm" kind="dangerQuiet" testID="stock-delete" label={t("stock.deleteProduct")} onPress={() => setConfirmDelete(true)} />
+                  )}
+                </Card>
+              </>
             ) : null}
           </>
         ) : null}

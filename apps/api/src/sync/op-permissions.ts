@@ -34,6 +34,11 @@ export const OP_ROLES: Record<OperationT["type"], Role[]> = {
   "expense.create": ["manager", "owner"],
   "expense.update": ["manager", "owner"],
   "product.upsert": ["manager", "owner"],
+  // Removing a product and rewriting its stock figure or cost basis are OWNER decisions: they change
+  // what the shop's books say, not just what is on a shelf. A manager can still add stock, count it
+  // and correct products through the normal operations.
+  "product.delete": ["owner"],
+  "product.correct": ["owner"],
   "supplier.upsert": ["manager", "owner"],
   // Registering the person taking goods on credit is part of selling, so both shop roles can do
   // it; the credit line itself stays owner-controlled (the API stores 0 for a manager).

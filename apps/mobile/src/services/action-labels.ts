@@ -25,6 +25,11 @@ export const ACTION_LABEL_KEYS: Record<string, Key> = {
   "op.product.upsert": "dash.act.product",
   "product.create": "dash.act.productCreate",
   "product.update": "dash.act.product",
+  // Owner catalogue decisions have their own wording: "updated" would hide that a product left the
+  // stock list or that the books' stock figure/cost was corrected.
+  "op.product.delete": "dash.act.productDelete", "product.delete": "dash.act.productDelete",
+  "op.product.correct": "dash.act.productCorrect", "product.correct": "dash.act.productCorrect",
+  "product.revalue": "dash.act.revalue",
   "op.supplier.upsert": "dash.act.supplier",
   "adjustment.approved": "dash.act.approved",
   "adjustment.rejected": "dash.act.rejected",

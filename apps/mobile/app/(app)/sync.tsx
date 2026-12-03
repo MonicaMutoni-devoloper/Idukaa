@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { Badge, Banner, Button, Card, DataTable, Empty, Screen, SyncProgress } from "../../src/components/ui";
+import { formatQty } from "@sms/shared";
 import { listOutbox, storageBackend, type OutboxRow } from "../../src/database/local";
 import { useT, type Key } from "../../src/localization";
 import { useSession } from "../../src/services/api";
@@ -60,7 +61,13 @@ export default function SyncScreen() {
           : m === SUBSCRIPTION_INACTIVE ? t("sync.rowSubscription")
             : m === SHOP_SUSPENDED ? t("sync.rowShopSuspended")
               : m === SHOP_ACCESS_DENIED ? t("sync.rowNoShopAccess")
-                : m;
+                // A stock correction was based on a figure another device has since changed: show
+                // the figure the server holds, so the owner can decide again instead of reading a code.
+                : m !== null && m.startsWith("stock_changed_since_seen:") ? t("sync.stockChanged")
+                  .replace("{qty}", formatQty(Number(m.slice("stock_changed_since_seen:".length)) || 0))
+                  : m !== null && m.startsWith("stock_remaining:") ? t("sync.stockRemaining")
+                    .replace("{qty}", formatQty(Number(m.slice("stock_remaining:".length)) || 0))
+                    : m;
   const retryIn = retryAt ? Math.max(0, Math.ceil((retryAt - clock) / 1000)) : 0;
   const retry = async () => {
     setNote(null);

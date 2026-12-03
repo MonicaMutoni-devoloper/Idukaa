@@ -180,6 +180,24 @@ test("damaged and lost stock are relieved at the average but never counted as CO
   assert.equal(r.value, 5000);
 });
 
+test("an owner cost correction revalues the stock without inventing units", () => {
+  // 10 units at 1,000 = 10,000 of value; the owner says the true cost is 1,200.
+  const base: Movement[] = [{ type: "opening", qty: u(10), unitCost: 1000, occurredAt: t(1) }];
+  const fixed = { type: "revaluation" as const, qty: 0, unitCost: 2000, occurredAt: t(2) };
+  const r = replayLedger([...base, fixed]);
+  assert.equal(r.onHand, u(10), "a revaluation moves no goods");
+  assert.equal(r.value, 12000);
+  assert.equal(r.avgCost, 1200);
+  assert.equal(r.cogs, 0, "nothing was sold, so nothing is COGS");
+  assert.equal(r.lossValue, 0, "a revaluation is not a stock loss");
+  // A later sale costs at the corrected average, and a cost cut relieves value the same way.
+  const sold = replayLedger([...base, fixed, { type: "sale", qty: -u(2), unitCost: 1200, occurredAt: t(3) }]);
+  assert.equal(sold.cogs, 2400);
+  const cut = replayLedger([...base, fixed, { type: "revaluation", qty: 0, unitCost: -4000, occurredAt: t(4) }]);
+  assert.equal(cut.value, 8000);
+  assert.equal(cut.avgCost, 800);
+});
+
 test("a sale is never relieved for more value than the stock holds", () => {
   // Recorded cost higher than the remaining value (a legacy/backdated ledger): value floors at 0
   // rather than turning the inventory into a negative asset.

@@ -348,6 +348,15 @@ export async function applyResults(results: { opId: string; status: string; mess
             [Math.round(credit), p.customerId]);
         } catch { /* a malformed legacy payload must not block the verdict */ }
       }
+      // A refused delete never removed the product: put it back in the catalogue once, so it is not
+      // hidden on this device for ever by an operation the server declined.
+      if ((r.status === "rejected" || r.status === "conflict") && row.type === "product.delete"
+        && row.status !== "rejected" && row.status !== "conflict") {
+        try {
+          const p = JSON.parse(row.payload) as { productId?: string };
+          if (p.productId) await d.runAsync("UPDATE products SET active=1 WHERE id=?", [p.productId]);
+        } catch { /* a malformed legacy payload must not block the verdict */ }
+      }
       const st = r.status === "applied" || r.status === "duplicate" ? "synced" : r.status;
       const next = st === "pending_approval" ? Date.now() + 60_000 : 0;
       // A held operation says WHY it is held: an empty detail made "waiting for the owner" look
@@ -396,6 +405,15 @@ export async function applyPull(changes: { entity: string; id: string; data: any
     }
   });
 }
+/**
+ * Hide (or, after a refused delete, restore) a product in this device's catalogue. The row and its
+ * history are kept: deletion is soft everywhere, so an offline sale line can still name it.
+ */
+export async function setLocalProductActive(id: string, active: boolean) {
+  const d = await db();
+  await d.runAsync("UPDATE products SET active=? WHERE id=?", [active ? 1 : 0, id]);
+}
+
 export const listProducts = async (q = "") => (await db()).getAllAsync<LocalProduct>("SELECT * FROM products WHERE active=1 AND (name LIKE ? OR code LIKE ? OR COALESCE(barcode,'') LIKE ?) ORDER BY name LIMIT 300", [`%${q}%`, `%${q}%`, `%${q}%`]);
 export const listSuppliers = async () => (await db()).getAllAsync<{ id: string; name: string }>("SELECT id,name FROM suppliers ORDER BY name");
 export const listCustomers = async (q = "") => (await db()).getAllAsync<LocalCustomer>(

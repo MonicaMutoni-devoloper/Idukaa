@@ -6,7 +6,13 @@ import { lineAmount, type QtyMilli, type Rwf } from "./money.ts";
  */
 export type MovementType =
   | "opening" | "receipt" | "sale" | "sale_return" | "supplier_return"
-  | "damage" | "expiry" | "adjustment" | "count_correction" | "transfer_in" | "transfer_out";
+  | "damage" | "expiry" | "adjustment" | "count_correction" | "transfer_in" | "transfer_out"
+  /**
+   * A value-only correction of the moving average: it moves no units (qty 0) and carries the signed
+   * change to inventory value in `unitCost`. It exists so an owner can correct a wrong cost basis
+   * without pretending goods arrived or disappeared, and every such correction stays in the ledger.
+   */
+  | "revaluation";
 
 export interface Movement {
   type: MovementType;
@@ -86,6 +92,9 @@ export function replayLedger(movements: Movement[]): ValuationResult {
   const per: Rwf[] = [];
   for (const m of sorted) {
     const share = (q: number) => (onHand > 0 ? mulDiv(value, q, onHand) : 0); // value * q / onHand, no intermediate rounding
+    // A revaluation moves no quantity: `unitCost` is the signed RWF change to inventory value. It is
+    // neither COGS nor a stock loss, so period reports leave it out of both.
+    if (m.type === "revaluation") { const delta = m.unitCost ?? 0; value += delta; per.push(delta); continue; }
     if (INBOUND_COSTED.includes(m.type) && m.qty > 0) {
       if (m.unitCost === undefined) throw new Error(`${m.type} requires unitCost`);
       const add = lineAmount(m.qty, m.unitCost);
