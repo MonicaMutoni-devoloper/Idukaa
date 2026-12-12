@@ -1,0 +1,126 @@
+@import "tailwindcss";
+
+/*
+ * IDUKAA brand system, taken from the product's own tokens (apps/mobile/src/theme/tokens.ts):
+ * navy #172B4D sidebar identity, teal #0D9488 interactive colour, #F6F8FA app background.
+ */
+:root {
+  --background: #f6f8fa;
+  --foreground: #172033;
+  --card: #ffffff;
+  --card-foreground: #172033;
+  --muted: #eef2f7;
+  --muted-foreground: #5b6578;
+  --border: #e1e6ed;
+  --primary: #0f766e;
+  --primary-foreground: #ffffff;
+  --primary-bright: #2dd4bf;
+  --primary-soft: #e3f5f3;
+  --navy: #12233f;
+  --navy-2: #172b4d;
+  --navy-foreground: #e7ecf4;
+  --navy-muted: #a9b6cc;
+  --navy-line: rgba(255, 255, 255, 0.1);
+  --accent: #b45309;
+  --accent-soft: #fdf1e1;
+  --ring: #0d9488;
+  --radius: 0.75rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-bright: var(--primary-bright);
+  --color-primary-soft: var(--primary-soft);
+  --color-navy: var(--navy);
+  --color-navy-2: var(--navy-2);
+  --color-navy-foreground: var(--navy-foreground);
+  --color-navy-muted: var(--navy-muted);
+  --color-navy-line: var(--navy-line);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-ring: var(--ring);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html {
+      scroll-behavior: auto;
+    }
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* A faint ledger grid: the product replaces the shop's paper book, so its sections sit on one. */
+.ledger-grid {
+  background-image:
+    linear-gradient(to right, var(--navy-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--navy-line) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+.ledger-grid-light {
+  background-image:
+    linear-gradient(to right, rgba(18, 35, 63, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(18, 35, 63, 0.05) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+@keyframes drift {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  50% { transform: translate3d(0, -6px, 0); }
+}
+.animate-drift {
+  animation: drift 7s ease-in-out infinite;
+}
+
+@keyframes packet {
+  0% { offset-distance: 0%; opacity: 0; }
+  10% { opacity: 1; }
+  90% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+
+@keyframes pulse-ring {
+  0% { transform: scale(0.8); opacity: 0.6; }
+  100% { transform: scale(2.2); opacity: 0; }
+}
+.animate-pulse-ring {
+  animation: pulse-ring 2.4s cubic-bezier(0.2, 0.6, 0.4, 1) infinite;
+}
